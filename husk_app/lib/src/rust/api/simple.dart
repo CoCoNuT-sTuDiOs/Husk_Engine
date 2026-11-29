@@ -23,6 +23,94 @@ String greet({required String name}) =>
   BigInt? parent,
 }) => RustLib.instance.api.crateApiSimplePlaceBone(x: x, y: y, parent: parent);
 
+/// Adds the default human skeleton to the active object, which must have no
+/// bones yet, as one undo step. `scale` is the size compared with the template
+/// (1.0 is about 1.98 units tall, standing on the object's origin and facing
+/// +Z). Skin weights are not computed: use compute_weights afterwards. False,
+/// changing nothing, when the object has bones, is locked, or the size is not a
+/// positive number.
+bool addDefaultHumanoid({required double scale}) =>
+    RustLib.instance.api.crateApiSimpleAddDefaultHumanoid(scale: scale);
+
+/// The point inside the active object under screen pixel (x, y): halfway
+/// between where the ray enters and leaves it, in the object's own space (the
+/// same point the Place bones tool uses). None when the click misses it.
+(double, double, double)? pointInsideActive({
+  required double x,
+  required double y,
+}) => RustLib.instance.api.crateApiSimplePointInsideActive(x: x, y: y);
+
+/// Adds the default human skeleton to the active object, which must have no
+/// bones yet, fitted to five clicks (each from `point_inside_active`): the chin,
+/// the groin, and on one side the wrist, the elbow and the knee. The floor is
+/// the lowest point of the object's mesh. One undo step. Skin weights are not
+/// computed: use compute_weights afterwards. False, changing nothing, when the
+/// object has bones, is locked, has no mesh, or the clicks make no sense (the
+/// chin, groin, knee and floor must be in that order from top to bottom).
+bool addFittedHumanoid({
+  required (double, double, double) chin,
+  required (double, double, double) groin,
+  required (double, double, double) wrist,
+  required (double, double, double) elbow,
+  required (double, double, double) knee,
+}) => RustLib.instance.api.crateApiSimpleAddFittedHumanoid(
+  chin: chin,
+  groin: groin,
+  wrist: wrist,
+  elbow: elbow,
+  knee: knee,
+);
+
+/// The size at which a body `body_height` tall fills `share` (0 to 1) of the
+/// viewport's height where the camera is looking. 1.0 when there is no
+/// viewport or the numbers make no sense.
+double viewFillScale({required double bodyHeight, required double share}) =>
+    RustLib.instance.api.crateApiSimpleViewFillScale(
+      bodyHeight: bodyHeight,
+      share: share,
+    );
+
+/// Adds Face Basic, the jaw and the two eyes, to the active object, which must
+/// have the human body (Add > Human rig, or Fit human). The face is sized from
+/// the body's neck and head and mirrored across the body's middle. One undo
+/// step. Skin weights are not computed: use compute_weights afterwards. False,
+/// changing nothing, for an object without that body, one that has the face
+/// already, or a locked object.
+bool addFaceBasic() => RustLib.instance.api.crateApiSimpleAddFaceBasic();
+
+/// The point of the active object's surface under screen pixel (x, y), in the
+/// object's own space: the nearest thing the click touches. None when the click
+/// misses it.
+(double, double, double)? pointOnSurfaceActive({
+  required double x,
+  required double y,
+}) => RustLib.instance.api.crateApiSimplePointOnSurfaceActive(x: x, y: y);
+
+/// Adds a head with a face to the active object, which must have no bones yet,
+/// fitted to three clicks: the chin (from `point_inside_active`), an eye (from
+/// `point_on_surface_active`) and the jaw hinge (from `point_inside_active`). It
+/// makes a `head` joint, the jaw and both eyes. One undo step. Skin weights are
+/// not computed: use compute_weights afterwards. False, changing nothing, when
+/// the object has bones, is locked, or the clicks make no sense (the eye and the
+/// hinge must be above the chin).
+bool addFittedFace({
+  required (double, double, double) chin,
+  required (double, double, double) eye,
+  required (double, double, double) hinge,
+}) => RustLib.instance.api.crateApiSimpleAddFittedFace(
+  chin: chin,
+  eye: eye,
+  hinge: hinge,
+);
+
+/// Adds Face Full, the lips, brows, lids, cheeks and nose, to the active object,
+/// which must have the jaw and eyes of Face Basic (Add > Human rig, Fit human,
+/// Add face or Fit face). Sized from the jaw and eyes and mirrored across the
+/// face's middle. One undo step. Skin weights are not computed: use
+/// compute_weights afterwards. False, changing nothing, for an object without
+/// that jaw and eyes, one that has these joints already, or a locked object.
+bool addFaceDetails() => RustLib.instance.api.crateApiSimpleAddFaceDetails();
+
 /// Returns the number of bones placed so far in the current skeleton.
 BigInt boneCount() => RustLib.instance.api.crateApiSimpleBoneCount();
 

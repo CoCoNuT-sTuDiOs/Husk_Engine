@@ -244,8 +244,39 @@ void duplicate(BuildContext context) =>
   void addCamera(BuildContext context) =>
         showMessage(context, studio.addCamera());
 
-void addRig(BuildContext context) => showMessage(context, studio.addRig());
+  void addRig(BuildContext context) => showMessage(context, studio.addRig());
 
+  /// Add > Rig > Human: a rig with the default human skeleton already on it.
+  void addHumanRig(BuildContext context) =>
+    showMessage(context, studio.addHumanRig());
+
+
+/// Edit > Fit face to head...: gives a model with no bones a head joint, a jaw
+  /// and both eyes, from three clicks (chin, an eye, the jaw hinge). The view
+  /// turns to the front first, which is where the clicks are best made.
+  void fitFace(BuildContext context) {
+    final message = studio.startFaceFit();
+    if (studio.fittingFace) setStandardView('front');
+    showMessage(context, message);
+  }
+
+/// Edit > Add face details: adds the lips, brows, lids, cheeks and nose to a
+  /// face that has the jaw and eyes.
+  void addFaceDetails(BuildContext context) =>
+      showMessage(context, studio.addFaceDetails());
+
+  /// Edit > Add face: adds the jaw and both eyes to the human body.
+  void addFace(BuildContext context) =>
+      showMessage(context, studio.addFace());
+
+  /// Edit > Fit human to model...: fits the default human skeleton to the
+  /// active model from five clicks (chin, groin, wrist, elbow, knee). The view
+  /// turns to the front first, which is where the clicks are best made.
+  void fitHuman(BuildContext context) {
+    final message = studio.startHumanFit();
+    if (studio.fittingHuman) setStandardView('front');
+    showMessage(context, message);
+  }
   void addLight(BuildContext context, String kind) =>
       showMessage(context, studio.addLight(kind));
 void deleteObject(BuildContext context) {

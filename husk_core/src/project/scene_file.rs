@@ -72,6 +72,8 @@ struct BoneData {
     name: String,
     parent: Option<usize>,
     position: [f32; 3],
+    #[serde(default)]
+    role: Option<String>,
     rotation: [f32; 4],
     scale: [f32; 3],
 }
@@ -378,6 +380,7 @@ fn object_data(
                 position: bone.local_position.to_array(),
                 rotation: bone.local_rotation.to_array(),
                 scale: bone.local_scale.to_array(),
+                role: bone.role.clone(),
             })
             .collect(),
         pose_rotations: object.pose.rotations.iter().map(|q| q.to_array()).collect(),
@@ -673,6 +676,7 @@ fn object_from_data(
             local_position: glam::Vec3::from_array(bone.position),
             local_rotation: bone_rotation,
             local_scale: glam::Vec3::from_array(bone.scale),
+            role: bone.role.clone(),
         });
     }
 

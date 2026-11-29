@@ -14,10 +14,6 @@ const NEIGHBORS_6: [(isize, isize, isize); 6] = [
     (0, 0, -1),
 ];
 
-/// A regular 3D grid laid over a mesh's bounding box. Each cell is either
-/// solid (on the mesh surface or enclosed by it) or empty (outside).
-/// The geodesic weighting step flood-fills through the solid cells to
-/// measure distance *through the body* between bones and vertices.
 pub struct VoxelGrid {
     origin: Vec3,
     cell_size: f32,

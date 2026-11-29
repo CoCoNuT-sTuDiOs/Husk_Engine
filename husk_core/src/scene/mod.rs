@@ -924,6 +924,104 @@ pub fn set_parent(&mut self, child: usize, parent: Option<usize>) -> bool {
         }
     }
 
+    /// Adds the default human skeleton (see `rig::humanoid`) to the object at
+    /// `index`, which must have no bones yet, `scale` times the size of the
+    /// table. False, changing nothing, for an unknown object, a locked object,
+    /// an object that already has bones, or a size that is not a positive
+    /// number. It saves no undo step: `add_active_humanoid` does.
+    pub fn add_humanoid(&mut self, index: usize, scale: f32) -> bool {
+        match self.objects.get_mut(index) {
+            Some(object) if !object.locked => {
+                let added =
+                    crate::rig::humanoid::add_default_humanoid(&mut object.skeleton, scale);
+                if added {
+                    object.pose.ensure_covers(&object.skeleton);
+                }
+                added
+            }
+            _ => false,
+        }
+    }
+
+/// Adds the default human skeleton to the object at `index`, which must have no
+/// bones yet, fitted to the landmarks `marks` (see
+    /// `rig::humanoid::add_fitted_humanoid`). False, changing nothing, for an
+    /// unknown object, a locked object, an object that already has bones, or
+    /// landmarks that make no sense. It saves no undo step.
+    pub fn add_fitted_humanoid(
+        &mut self,
+        index: usize,
+        marks: &crate::rig::humanoid::HumanLandmarks,
+    ) -> bool {
+        match self.objects.get_mut(index) {
+            Some(object) if !object.locked => {
+                let added =
+                    crate::rig::humanoid::add_fitted_humanoid(&mut object.skeleton, marks);
+                if added {
+                    object.pose.ensure_covers(&object.skeleton);
+                }
+                added
+            }
+            _ => false,
+        }
+    }
+
+/// Adds Face Basic (the jaw and both eyes, see `rig::humanoid::add_face_basic`)
+/// to the object at `index`, which must have a human body. False, changing
+    /// nothing, for an unknown object, a locked object, a body with no head, neck
+    /// or hips, or one that already has the face. It saves no undo step.
+    pub fn add_face(&mut self, index: usize) -> bool {
+        match self.objects.get_mut(index) {
+            Some(object) if !object.locked => {
+                let added = crate::rig::humanoid::add_face_basic(&mut object.skeleton);
+                if added {
+                    object.pose.ensure_covers(&object.skeleton);
+                }
+                added
+            }
+            _ => false,
+        }
+    }
+
+/// Adds a head with a face (see `rig::humanoid::add_head_face`) to the object at
+/// `index`, which must have no bones yet, fitted to the three clicks `marks`.
+    /// False, changing nothing, for an unknown object, a locked object, an object
+    /// that already has bones, or clicks that make no sense. It saves no undo step.
+    pub fn add_head_face(
+        &mut self,
+        index: usize,
+        marks: &crate::rig::humanoid::HeadLandmarks,
+    ) -> bool {
+        match self.objects.get_mut(index) {
+            Some(object) if !object.locked => {
+                let added = crate::rig::humanoid::add_head_face(&mut object.skeleton, marks);
+                if added {
+                    object.pose.ensure_covers(&object.skeleton);
+                }
+                added
+            }
+            _ => false,
+        }
+    }
+
+/// Adds Face Full (the lips, brows, lids, cheeks and nose, see
+/// `rig::humanoid::add_face_full`) to the object at `index`, which must have the
+    /// jaw and eyes of Face Basic. False, changing nothing, for an unknown object,
+    /// a locked object, a skeleton with no jaw and eyes, or one that already has
+    /// Face Full. It saves no undo step.
+    pub fn add_face_details(&mut self, index: usize) -> bool {
+        match self.objects.get_mut(index) {
+            Some(object) if !object.locked => {
+                let added = crate::rig::humanoid::add_face_full(&mut object.skeleton);
+                if added {
+                    object.pose.ensure_covers(&object.skeleton);
+                }
+                added
+            }
+            _ => false,
+        }
+    }
+
     /// Locks every object except the active one, which is unlocked: the
     /// "work on this one only" switch.
     pub fn lock_all_except_active(&mut self) {
@@ -1525,6 +1623,72 @@ pub fn rename_active_bone(bone: usize, wanted: &str) -> Option<String> {
         None => false,
     });
     given
+}
+
+/// Adds the default human skeleton to the active object as one undo step (see
+/// `Scene::add_humanoid` for what is refused). False, changing nothing, when it
+/// cannot be added.
+pub fn add_active_humanoid(scale: f32) -> bool {
+    let mut guard = PROJECT.lock().unwrap();
+    let scene_index = guard.active_scene;
+    let Some(scene) = guard.scenes.get_mut(scene_index) else {
+        return false;
+    };
+    let index = scene.active_object;
+    scene.change_with_undo(|scene| scene.add_humanoid(index, scale))
+}
+
+/// Adds the default human skeleton, fitted to `marks`, to the active object as
+/// one undo step (see `Scene::add_fitted_humanoid` for what is refused). False,
+/// changing nothing, when it cannot be added.
+pub fn add_active_fitted_humanoid(marks: crate::rig::humanoid::HumanLandmarks) -> bool {
+    let mut guard = PROJECT.lock().unwrap();
+    let scene_index = guard.active_scene;
+    let Some(scene) = guard.scenes.get_mut(scene_index) else {
+        return false;
+    };
+    let index = scene.active_object;
+    scene.change_with_undo(|scene| scene.add_fitted_humanoid(index, &marks))
+}
+
+/// Adds Face Basic to the active object as one undo step (see `Scene::add_face`
+/// for what is refused). False, changing nothing, when it cannot be added.
+pub fn add_active_face() -> bool {
+    let mut guard = PROJECT.lock().unwrap();
+    let scene_index = guard.active_scene;
+    let Some(scene) = guard.scenes.get_mut(scene_index) else {
+        return false;
+    };
+    let index = scene.active_object;
+    scene.change_with_undo(|scene| scene.add_face(index))
+}
+
+
+/// Adds a head with a face, fitted to `marks`, to the active object as one undo
+/// step (see `Scene::add_head_face` for what is refused). False, changing
+/// nothing, when it cannot be added.
+pub fn add_active_head_face(marks: crate::rig::humanoid::HeadLandmarks) -> bool {
+    let mut guard = PROJECT.lock().unwrap();
+    let scene_index = guard.active_scene;
+    let Some(scene) = guard.scenes.get_mut(scene_index) else {
+        return false;
+    };
+    let index = scene.active_object;
+    scene.change_with_undo(|scene| scene.add_head_face(index, &marks))
+}
+
+
+/// Adds Face Full to the active object as one undo step (see
+/// `Scene::add_face_details` for what is refused). False, changing nothing, when
+/// it cannot be added.
+pub fn add_active_face_details() -> bool {
+    let mut guard = PROJECT.lock().unwrap();
+    let scene_index = guard.active_scene;
+    let Some(scene) = guard.scenes.get_mut(scene_index) else {
+        return false;
+    };
+    let index = scene.active_object;
+    scene.change_with_undo(|scene| scene.add_face_details(index))
 }
 
 /// Whether the active object is a rig.
@@ -2289,6 +2453,110 @@ let mut scene = Scene::default();
         // down into its place.
         assert!(scene.remove_object(2));
         assert_eq!(scene.first_camera(), Some(2));
+    }
+
+    #[test]
+    fn the_face_details_go_on_a_face_once_and_undo_takes_them_off() {
+        let mut scene = scene_with(2, 0);
+        assert!(scene.change_with_undo(|scene| scene.add_humanoid(0, 1.0)));
+        // The body has no jaw and eyes yet.
+        assert!(!scene.add_face_details(0));
+        assert!(scene.change_with_undo(|scene| scene.add_face(0)));
+        assert!(scene.change_with_undo(|scene| scene.add_face_details(0)));
+        assert_eq!(scene.objects[0].skeleton.bones.len(), 53);
+        assert_eq!(scene.objects[0].pose.rotations.len(), 53);
+        // They are added only once, and a second try leaves no undo step.
+        assert!(!scene.change_with_undo(|scene| scene.add_face_details(0)));
+        // A locked object and an unknown object get nothing.
+        assert!(scene.set_locked(1, true));
+        assert!(!scene.add_face_details(1));
+        assert!(!scene.add_face_details(9));
+        assert!(scene.undo());
+        assert_eq!(scene.objects[0].skeleton.bones.len(), 25);
+    }
+
+    #[test]
+    fn a_head_face_goes_on_an_object_with_no_bones_and_undo_takes_it_back() {
+        let marks = crate::rig::humanoid::HeadLandmarks {
+            chin: glam::Vec3::new(0.0, 1.55, 0.05),
+            eye: glam::Vec3::new(0.035, 1.66, 0.11),
+            hinge: glam::Vec3::new(0.08, 1.645, 0.02),
+        };
+        let mut scene = scene_with(2, 0);
+        assert!(scene.change_with_undo(|scene| scene.add_head_face(0, &marks)));
+        assert_eq!(scene.objects[0].skeleton.bones.len(), 4);
+        assert_eq!(scene.objects[0].pose.rotations.len(), 4);
+        // An object that has bones gets nothing more, and leaves no undo step.
+        assert!(!scene.change_with_undo(|scene| scene.add_head_face(0, &marks)));
+        // A locked object and an unknown object get nothing.
+        assert!(scene.set_locked(1, true));
+        assert!(!scene.add_head_face(1, &marks));
+        assert!(!scene.add_head_face(9, &marks));
+        assert!(scene.undo());
+        assert!(scene.objects[0].skeleton.bones.is_empty());
+    }
+
+    #[test]
+    fn the_face_goes_on_a_body_once_and_undo_takes_it_back() {
+        let mut scene = scene_with(2, 0);
+        // There is no body yet.
+        assert!(!scene.add_face(0));
+        assert!(scene.change_with_undo(|scene| scene.add_humanoid(0, 1.0)));
+        assert!(scene.change_with_undo(|scene| scene.add_face(0)));
+        assert_eq!(scene.objects[0].skeleton.bones.len(), 25);
+        assert_eq!(scene.objects[0].pose.rotations.len(), 25);
+        // It is added only once, and a second try leaves no undo step.
+        assert!(!scene.change_with_undo(|scene| scene.add_face(0)));
+        // A locked object and an unknown object get nothing.
+        assert!(scene.set_locked(1, true));
+        assert!(!scene.add_face(1));
+        assert!(!scene.add_face(9));
+        assert!(scene.undo());
+        assert_eq!(scene.objects[0].skeleton.bones.len(), 22);
+    }
+
+    #[test]
+    fn a_fitted_human_goes_on_an_object_with_no_bones_and_undo_takes_it_back() {
+        let marks = crate::rig::humanoid::HumanLandmarks {
+            chin: glam::Vec3::new(0.0, 1.5, 0.0),
+            groin: glam::Vec3::new(0.0, 0.85, 0.0),
+            wrist: glam::Vec3::new(0.8, 1.2, 0.0),
+            elbow: glam::Vec3::new(0.5, 1.3, 0.0),
+            knee: glam::Vec3::new(0.12, 0.45, 0.0),
+            floor: 0.0,
+        };
+        let mut scene = scene_with(2, 0);
+        assert!(scene.change_with_undo(|scene| scene.add_fitted_humanoid(0, &marks)));
+        assert_eq!(scene.objects[0].skeleton.bones.len(), 22);
+        assert_eq!(scene.objects[0].pose.rotations.len(), 22);
+        // An object that has bones gets nothing more, and leaves no undo step.
+        assert!(!scene.change_with_undo(|scene| scene.add_fitted_humanoid(0, &marks)));
+        // A locked object and an unknown object get nothing.
+        assert!(scene.set_locked(1, true));
+        assert!(!scene.add_fitted_humanoid(1, &marks));
+        assert!(!scene.add_fitted_humanoid(9, &marks));
+        assert!(scene.undo());
+        assert!(scene.objects[0].skeleton.bones.is_empty());
+    }
+
+    #[test]
+    fn the_default_human_goes_on_an_object_with_no_bones_and_undo_takes_it_back() {
+        let mut scene = scene_with(2, 0);
+        assert!(scene.change_with_undo(|scene| scene.add_humanoid(0, 1.0)));
+        assert_eq!(scene.objects[0].skeleton.bones.len(), 22);
+        assert_eq!(scene.objects[0].pose.rotations.len(), 22);
+        // The other object is untouched.
+        assert!(scene.objects[1].skeleton.bones.is_empty());
+        // An object that has bones gets nothing more, and leaves no undo step.
+        assert!(!scene.change_with_undo(|scene| scene.add_humanoid(0, 1.0)));
+        assert_eq!(scene.objects[0].skeleton.bones.len(), 22);
+        // A locked object and an unknown object get nothing.
+        assert!(scene.set_locked(1, true));
+        assert!(!scene.add_humanoid(1, 1.0));
+        assert!(!scene.add_humanoid(9, 1.0));
+        // Undo takes the whole human back in one step.
+        assert!(scene.undo());
+        assert!(scene.objects[0].skeleton.bones.is_empty());
     }
 
     #[test]

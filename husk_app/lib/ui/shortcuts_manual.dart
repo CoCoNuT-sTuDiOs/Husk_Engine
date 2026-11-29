@@ -130,6 +130,14 @@ const List<ShortcutSection> shortcutSections = [
     ),
     ShortcutEntry('Click (Place bones tool)', 'Place a bone below the selected joint'),
     ShortcutEntry(
+      'Edit > Fit human to model..., then 5 clicks',
+      'Fit the default human skeleton to the active model, which must have no bones: click the chin, the groin, then the wrist, the elbow and the knee on one side. Esc cancels',
+    ),
+    ShortcutEntry(
+      'Edit > Fit face to head..., then 3 clicks',
+      'Give the active model, which must have no bones, a head joint, a jaw and both eyes: click the chin, an eye, then the jaw hinge in front of the ear. Esc cancels',
+    ),
+    ShortcutEntry(
       'Delete',
       'Delete the selected bone. The bones below it join its parent',
     ),

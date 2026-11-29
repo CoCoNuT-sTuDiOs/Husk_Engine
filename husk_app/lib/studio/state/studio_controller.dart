@@ -179,7 +179,8 @@ final Set<String> _seenHints = <String>{};
   String? setMode(String name) {
     if (rust.setMode(name: name)) {
       _grabbedBone = null;
-      // Weight Paint always has a bone to show: the first one until you pick.
+      _fitClicks = null;
+
     if (name == 'weight_paint') _selectedBone ??= BigInt.zero;
       // Edit Mode works on the rest pose, so a pose the character was left
       // in goes back to rest.
@@ -372,6 +373,10 @@ if (!_seenHints.add(id)) return;
     }
     if (_tool == tool) return null;
     _tool = tool;
+    if (tool != StudioTool.placeBones) {
+      _fitClicks = null;
+      _faceClicks = null;
+    }
     notifyListeners();
     return null;
   }
@@ -382,7 +387,9 @@ if (!_seenHints.add(id)) return;
     notifyListeners();
   }
 
-  String? placeBoneAt(double x, double y) {
+String? placeBoneAt(double x, double y) {
+  if (_fitClicks != null) return _fitClick(x, y);
+    if (_faceClicks != null) return _faceClick(x, y);
     // Bones are placed against the rest-pose mesh, so go back to rest first.
     rust.resetPose();
     final result = rust.placeBone(x: x, y: y, parent: _selectedBone);
@@ -472,6 +479,187 @@ if (!_seenHints.add(id)) return;
     setTool(StudioTool.placeBones);
     notifyListeners();
     return null;
+  }
+
+
+/// Adds a rig with the default human skeleton on it (Blender's Add >
+  /// Armature > Human): the rig becomes the active object and Edit Mode opens
+  /// with the Select tool, so the joints can be moved to fit. Returns a message
+  /// when it could not be added.
+  String? addHumanRig() {
+    final index = rust.addRig();
+    if (index == null) return 'Could not add a rig';
+    selectObject(index.toInt());
+    // The human is sized to fill most of what the viewport shows (1.98 is the
+    // table's height), and moved down by half its height, because a rig is added
+    // with its origin at the middle of the view and the human's origin is at
+    // its feet.
+    final scale = rust.viewFillScale(bodyHeight: 1.98, share: 0.75);
+    final at = activeTransform.position;
+    setActivePosition((at.$1, at.$2 - 0.99 * scale, at.$3));
+    if (!rust.addDefaultHumanoid(scale: scale)) {
+      return 'Could not add the human skeleton';
+    }
+    // The face (the jaw and both eyes) goes on the body too.
+    if (!rust.addFaceBasic()) {
+      return 'The body was added, but the face could not be added';
+    }
+    setMode('edit');
+    setTool(StudioTool.select);
+    notifyListeners();
+    return null;
+  }
+
+
+// Fit human: the clicks made so far, in the order they are asked for. Null
+  // when no fit is going on.
+  List<(double, double, double)>? _fitClicks;
+
+  static const List<String> _fitPrompts = [
+    'Fit human (1 of 5): click the chin',
+    'Fit human (2 of 5): click the groin, where the legs meet',
+    'Fit human (3 of 5): click a wrist, on either side',
+    'Fit human (4 of 5): click the elbow on the same side',
+    'Fit human (5 of 5): click the knee on the same side',
+  ];
+
+  /// True while Fit human is waiting for clicks.
+  bool get fittingHuman => _fitClicks != null;
+
+  /// Starts Fit human on the active object, which must have no bones: the next
+  /// five clicks in the viewport (the chin, the groin, then the wrist, elbow and
+  /// knee on one side) fit the default human skeleton to it. The clicks go
+  /// through the Place bones tool, so it is switched on. Returns a message.
+  String startHumanFit() {
+    if (rust.boneCount() != BigInt.zero) {
+      return 'Fit human needs a model with no bones: use Edit > Reset skeleton first';
+    }
+    final refused = setMode('edit');
+    if (refused != null) return refused;
+    setTool(StudioTool.placeBones);
+    _fitClicks = [];
+    notifyListeners();
+    return '${_fitPrompts[0]}. Esc cancels';
+  }
+
+  /// One click of Fit human at render pixel ([x], [y]): the point inside the
+  /// model there is kept. After the fifth click the skeleton is fitted. Returns
+  /// the message to show.
+  String? _fitClick(double x, double y) {
+    final clicks = _fitClicks!;
+    final point = rust.pointInsideActive(x: x, y: y);
+    if (point == null) {
+      return 'That click missed the model. ${_fitPrompts[clicks.length]}';
+    }
+    clicks.add(point);
+    if (clicks.length < _fitPrompts.length) {
+      notifyListeners();
+      return _fitPrompts[clicks.length];
+    }
+    _fitClicks = null;
+    final fitted = rust.addFittedHumanoid(
+      chin: clicks[0],
+      groin: clicks[1],
+      wrist: clicks[2],
+      elbow: clicks[3],
+      knee: clicks[4],
+    );
+    if (!fitted) {
+      notifyListeners();
+      return 'Could not fit: the chin must be above the groin, and the groin above the knee. '
+          'Try again with Edit > Fit human to model...';
+    }
+    setTool(StudioTool.select);
+    notifyListeners();
+    rust.addFaceBasic();
+    notifyListeners();
+    return 'Human skeleton fitted, with the jaw and eyes. Drag any joint to adjust it, then compute the weights';
+  }
+
+
+
+// Fit face: the clicks made so far (chin, eye, jaw hinge). Null when no face
+  // fit is going on.
+  List<(double, double, double)>? _faceClicks;
+
+  static const List<String> _facePrompts = [
+    'Fit face (1 of 3): click the chin',
+    'Fit face (2 of 3): click an eye, in the middle of the eyeball (either eye)',
+    'Fit face (3 of 3): click the jaw hinge, just in front of the ear lobe (either side)',
+  ];
+
+  /// True while Fit face is waiting for clicks.
+  bool get fittingFace => _faceClicks != null;
+
+  /// Starts Fit face on the active object, which must have no bones: the next
+  /// three clicks in the viewport (the chin, an eye, the jaw hinge) give it a
+  /// head joint, a jaw and both eyes. The clicks go through the Place bones
+  /// tool, so it is switched on. Returns a message.
+  String startFaceFit() {
+    if (rust.boneCount() != BigInt.zero) {
+      return 'Fit face needs a model with no bones: use Edit > Reset skeleton first';
+    }
+    final refused = setMode('edit');
+    if (refused != null) return refused;
+    setTool(StudioTool.placeBones);
+    _fitClicks = null;
+    _faceClicks = [];
+    notifyListeners();
+    return '${_facePrompts[0]}. Esc cancels';
+  }
+
+  /// One click of Fit face at render pixel ([x], [y]). The eye is clicked on the
+  /// surface, because the eyeball's pivot is behind it; the chin and the jaw
+  /// hinge are clicked through the middle of the head. After the third click the
+  /// face is fitted. Returns the message to show.
+  String? _faceClick(double x, double y) {
+    final clicks = _faceClicks!;
+    final point = clicks.length == 1
+        ? rust.pointOnSurfaceActive(x: x, y: y)
+        : rust.pointInsideActive(x: x, y: y);
+    if (point == null) {
+      return 'That click missed the model. ${_facePrompts[clicks.length]}';
+    }
+    clicks.add(point);
+    if (clicks.length < _facePrompts.length) {
+      notifyListeners();
+      return _facePrompts[clicks.length];
+    }
+    _faceClicks = null;
+    final fitted = rust.addFittedFace(
+      chin: clicks[0],
+      eye: clicks[1],
+      hinge: clicks[2],
+    );
+    if (!fitted) {
+      notifyListeners();
+      return 'Could not fit: the eye and the jaw hinge must be above the chin. '
+          'Try again with Edit > Fit face to head...';
+    }
+    setTool(StudioTool.select);
+    notifyListeners();
+    return 'Face fitted: a head joint, the jaw and both eyes. Drag any joint to adjust it, then compute the weights';
+  }
+
+  /// Adds the face (the jaw and both eyes) to the active object's human body.
+  /// Returns a message.
+  String addFace() {
+    if (!rust.addFaceBasic()) {
+      return 'The face needs a human body that has no face yet: use Add > Human rig or Fit human first';
+    }
+    notifyListeners();
+    return 'Face added: the jaw and both eyes';
+  }
+
+
+/// Adds the face details (the lips, brows, lids, cheeks and nose) to the active
+  /// object, which must have the jaw and eyes. Returns a message.
+  String addFaceDetails() {
+    if (!rust.addFaceDetails()) {
+      return 'The face details need the jaw and eyes first, and are added once: use Edit > Add face or Fit face to head... first';
+    }
+    notifyListeners();
+    return 'Face details added: lips, brows, lids, cheeks and nose';
   }
 
   /// Adds a light ('sun' or 'point') and makes it the active object, so the
@@ -910,7 +1098,13 @@ void _afterHistoryStep() {
 
   /// Esc or a right click: everything since the grab began is taken back, and
   /// a joint grown by E is gone.
-  void cancelGrab() {
+void cancelGrab() {
+    // Esc also ends Fit human, which is waiting for clicks.
+    if (_fitClicks != null) {
+      _fitClicks = null;
+      notifyListeners();
+      return;
+    }
     if (_grabbedBone == null) return;
     rust.grabCancel();
     _grabbedBone = null;

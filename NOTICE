@@ -60,6 +60,13 @@ husk_core/src/render/shader.wgsl
   weight_to_rgb: from BKE_defvert_weight_to_rgb (deform.cc).
 
 
+husk_core/src/rig/humanoid.rs
+HUMANOID_BASE, FACE_BASIC and FACE_FULL: the joint positions come from the human metarig of Blender's
+    Rigify add-on (human.py in its metarigs folder; Copyright 2010-2022 Blender
+    Foundation, GPL-2.0-or-later). Each joint is the head of the Rigify bone
+    named in its comment, in Husk's axes.
+
+
 THIRD-PARTY LIBRARIES
 
 Husk is built with these libraries, each under its own licence (see each

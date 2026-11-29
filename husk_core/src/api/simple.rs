@@ -65,6 +65,137 @@ pub fn place_bone(x: f64, y: f64, parent: Option<usize>) -> Option<(usize, f32, 
     Some((index, world.x, world.y, world.z))
 }
 
+/// Adds the default human skeleton to the active object, which must have no
+/// bones yet, as one undo step. `scale` is the size compared with the template
+/// (1.0 is about 1.98 units tall, standing on the object's origin and facing
+/// +Z). Skin weights are not computed: use compute_weights afterwards. False,
+/// changing nothing, when the object has bones, is locked, or the size is not a
+/// positive number.
+#[flutter_rust_bridge::frb(sync)]
+pub fn add_default_humanoid(scale: f32) -> bool {
+    crate::scene::add_active_humanoid(scale)
+}
+
+/// The point inside the active object under screen pixel (x, y): halfway
+/// between where the ray enters and leaves it, in the object's own space (the
+/// same point the Place bones tool uses). None when the click misses it.
+#[flutter_rust_bridge::frb(sync)]
+pub fn point_inside_active(x: f64, y: f64) -> Option<(f32, f32, f32)> {
+    crate::platform::ffi::with_active_renderer(|renderer| {
+        renderer.pick_inside(x as f32, y as f32)
+    })
+    .flatten()
+    .map(|point| (point.x, point.y, point.z))
+}
+
+/// Adds the default human skeleton to the active object, which must have no
+/// bones yet, fitted to five clicks (each from `point_inside_active`): the chin,
+/// the groin, and on one side the wrist, the elbow and the knee. The floor is
+/// the lowest point of the object's mesh. One undo step. Skin weights are not
+/// computed: use compute_weights afterwards. False, changing nothing, when the
+/// object has bones, is locked, has no mesh, or the clicks make no sense (the
+/// chin, groin, knee and floor must be in that order from top to bottom).
+#[flutter_rust_bridge::frb(sync)]
+pub fn add_fitted_humanoid(
+    chin: (f32, f32, f32),
+    groin: (f32, f32, f32),
+    wrist: (f32, f32, f32),
+    elbow: (f32, f32, f32),
+    knee: (f32, f32, f32),
+) -> bool {
+    let Some(floor) = crate::platform::ffi::with_active_renderer(|renderer| {
+        renderer
+            .mesh_positions()
+            .iter()
+            .map(|position| position[1])
+            .fold(f32::MAX, f32::min)
+    }) else {
+        return false;
+    };
+    let point = |value: (f32, f32, f32)| glam::Vec3::new(value.0, value.1, value.2);
+    crate::scene::add_active_fitted_humanoid(crate::rig::humanoid::HumanLandmarks {
+        chin: point(chin),
+        groin: point(groin),
+        wrist: point(wrist),
+        elbow: point(elbow),
+        knee: point(knee),
+        floor,
+    })
+}
+
+/// The size at which a body `body_height` tall fills `share` (0 to 1) of the
+/// viewport's height where the camera is looking. 1.0 when there is no
+/// viewport or the numbers make no sense.
+#[flutter_rust_bridge::frb(sync)]
+pub fn view_fill_scale(body_height: f32, share: f32) -> f32 {
+    if !(body_height > 0.0) || !share.is_finite() || share <= 0.0 {
+        return 1.0;
+    }
+    crate::platform::ffi::with_active_renderer(|renderer| {
+        renderer.view_fill_scale(body_height, share)
+    })
+    .unwrap_or(1.0)
+}
+
+/// Adds Face Basic, the jaw and the two eyes, to the active object, which must
+/// have the human body (Add > Human rig, or Fit human). The face is sized from
+/// the body's neck and head and mirrored across the body's middle. One undo
+/// step. Skin weights are not computed: use compute_weights afterwards. False,
+/// changing nothing, for an object without that body, one that has the face
+/// already, or a locked object.
+#[flutter_rust_bridge::frb(sync)]
+pub fn add_face_basic() -> bool {
+    crate::scene::add_active_face()
+}
+
+/// The point of the active object's surface under screen pixel (x, y), in the
+/// object's own space: the nearest thing the click touches. None when the click
+/// misses it.
+#[flutter_rust_bridge::frb(sync)]
+pub fn point_on_surface_active(x: f64, y: f64) -> Option<(f32, f32, f32)> {
+    // The scene is asked first, before the renderer is locked.
+    let space = crate::scene::active_transform().1;
+    let world = crate::platform::ffi::with_active_renderer(|renderer| {
+        renderer.pick(x as f32, y as f32)
+    })
+    .flatten()?;
+    let local = space.point_to_local(world);
+    Some((local.x, local.y, local.z))
+}
+
+/// Adds a head with a face to the active object, which must have no bones yet,
+/// fitted to three clicks: the chin (from `point_inside_active`), an eye (from
+/// `point_on_surface_active`) and the jaw hinge (from `point_inside_active`). It
+/// makes a `head` joint, the jaw and both eyes. One undo step. Skin weights are
+/// not computed: use compute_weights afterwards. False, changing nothing, when
+/// the object has bones, is locked, or the clicks make no sense (the eye and the
+/// hinge must be above the chin).
+#[flutter_rust_bridge::frb(sync)]
+pub fn add_fitted_face(
+    chin: (f32, f32, f32),
+    eye: (f32, f32, f32),
+    hinge: (f32, f32, f32),
+) -> bool {
+    let point = |value: (f32, f32, f32)| glam::Vec3::new(value.0, value.1, value.2);
+    crate::scene::add_active_head_face(crate::rig::humanoid::HeadLandmarks {
+        chin: point(chin),
+        eye: point(eye),
+        hinge: point(hinge),
+    })
+}
+
+
+/// Adds Face Full, the lips, brows, lids, cheeks and nose, to the active object,
+/// which must have the jaw and eyes of Face Basic (Add > Human rig, Fit human,
+/// Add face or Fit face). Sized from the jaw and eyes and mirrored across the
+/// face's middle. One undo step. Skin weights are not computed: use
+/// compute_weights afterwards. False, changing nothing, for an object without
+/// that jaw and eyes, one that has these joints already, or a locked object.
+#[flutter_rust_bridge::frb(sync)]
+pub fn add_face_details() -> bool {
+    crate::scene::add_active_face_details()
+}
+
 /// Returns the number of bones placed so far in the current skeleton.
 #[flutter_rust_bridge::frb(sync)]
 pub fn bone_count() -> usize {

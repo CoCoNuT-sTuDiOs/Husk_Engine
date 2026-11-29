@@ -147,6 +147,7 @@ pub fn rigged_mesh_from_gltf(
             local_position: translation,
             local_rotation: rotation,
             local_scale: scale,
+            role: None,
         });
     }
 

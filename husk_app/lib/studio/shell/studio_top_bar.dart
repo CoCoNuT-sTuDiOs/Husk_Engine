@@ -104,6 +104,23 @@ class StudioTopBar extends StatelessWidget {
                           child: const Text('Mirror selected bones'),
                         ),
                         MenuItemButton(
+                          onPressed: () => actions.fitHuman(context),
+
+                        child: const Text('Fit human to model...'),
+                        ),
+                        MenuItemButton(
+                          onPressed: () => actions.addFace(context),
+                        child: const Text('Add face (jaw and eyes)'),
+                        ),
+                        MenuItemButton(
+                          onPressed: () => actions.addFaceDetails(context),
+                          child: const Text('Add face details (lips, brows, lids)'),
+                        ),
+                        MenuItemButton(
+                          onPressed: () => actions.fitFace(context),
+                          child: const Text('Fit face to head...'),
+                        ),
+                        MenuItemButton(
                           trailingIcon: _shortcut('Ctrl+C'),
                           onPressed: () => actions.copy(context),
                           child: const Text('Copy'),
@@ -149,7 +166,12 @@ class StudioTopBar extends StatelessWidget {
                         ),
                         MenuItemButton(
                           onPressed: () => actions.addRig(context),
+
                           child: const Text('Rig'),
+                        ),
+                        MenuItemButton(
+                          onPressed: () => actions.addHumanRig(context),
+                          child: const Text('Human rig'),
                         ),
                         MenuItemButton(
                           onPressed: () => actions.addLight(context, 'sun'),

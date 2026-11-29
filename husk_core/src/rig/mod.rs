@@ -12,7 +12,11 @@ pub struct Bone {
     /// Transform relative to the parent bone, in the bind pose.
     pub local_position: glam::Vec3,
     pub local_rotation: glam::Quat,
-    pub local_scale: glam::Vec3,
+        pub local_scale: glam::Vec3,
+    /// What this bone is in a human body, as a VRM humanoid bone name
+    /// ("hips", "leftUpperArm"), or None for a bone with no such role. It is
+    /// text so that templates and add-ons can name roles of their own.
+    pub role: Option<String>,
 }
 
 impl Bone {
@@ -41,6 +45,7 @@ impl Skeleton {
             local_position,
             local_rotation: glam::Quat::IDENTITY,
             local_scale: glam::Vec3::ONE,
+            role: None,
         });
         self.bones.len() - 1
     }
@@ -65,3 +70,4 @@ pub mod paint;
 pub mod skinning;
 pub mod bone_edit;
 pub mod voxel;
+pub mod humanoid;

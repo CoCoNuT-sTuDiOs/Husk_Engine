@@ -494,6 +494,16 @@ pub fn symmetrize(skeleton: &mut Skeleton, index: usize) -> Option<Vec<usize>> {
         let name = unique_name(skeleton, &mirrored_name(&skeleton.bones[bone].name));
         let local = parent_world.inverse().transform_point3(mirrored_at);
         let new_index = skeleton.add_bone(&name, parent, local);
+        // The copy is the other side of the same part of the body, so its role
+        // is flipped too (leftUpperArm becomes rightUpperArm). A role with no
+        // side to flip is not copied: a role belongs to one joint only.
+        let flipped_role = {
+            let original = skeleton.bones[bone].role.as_deref();
+            original
+                .map(flip_side_name)
+                .filter(|flipped| Some(flipped.as_str()) != original)
+        };
+        skeleton.bones[new_index].role = flipped_role;
         copy_of[bone] = Some(new_index);
         made.push(new_index);
     }
@@ -831,6 +841,21 @@ mod tests {
         assert!(move_joint_mirrored(&mut skeleton, root, Vec3::new(0.0, 0.5, 0.0), true));
         assert!(close(at(&skeleton, "arm.R"), Vec3::new(-3.0, 1.5, 0.25)));
         assert!(!move_joint_mirrored(&mut skeleton, 99, Vec3::ONE, true));
+    }
+
+    #[test]
+        fn a_mirrored_joint_gets_the_flipped_role_and_a_role_with_no_side_is_not_copied() {
+        let mut skeleton = Skeleton::default();
+        let root = skeleton.add_bone("root", None, Vec3::ZERO);
+        let arm = skeleton.add_bone("arm.L", Some(root), Vec3::new(1.0, 1.0, 0.0));
+        skeleton.bones[arm].role = Some(String::from("leftUpperArm"));
+        let head = skeleton.add_bone("head", Some(root), Vec3::new(0.0, 2.0, 0.0));
+        skeleton.bones[head].role = Some(String::from("head"));
+
+        let made = symmetrize(&mut skeleton, arm).expect("the arm exists");
+        assert_eq!(skeleton.bones[made[0]].role.as_deref(), Some("rightUpperArm"));
+        let made = symmetrize(&mut skeleton, head).expect("the head exists");
+        assert_eq!(skeleton.bones[made[0]].role, None);
     }
 
     #[test]

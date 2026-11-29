@@ -277,6 +277,14 @@ fn frame_bounds(
     (target, Some(distance))
 }
 
+/// The size, compared with a body `body_height` tall, at which that body fills
+/// `share` (0 to 1) of the height of a view with a vertical field of view of
+/// `fov` radians, seen from `distance` away. Orthographic views use the same
+/// numbers, as in `frame_bounds`.
+fn scale_to_fill_view(distance: f32, fov: f32, body_height: f32, share: f32) -> f32 {
+    2.0 * distance * (fov * 0.5).tan() * share / body_height
+}
+
 /// What the ground grid's shader reads: the camera, the camera's distance
 /// from what it looks at, and the colour of the plain grid lines.
 #[repr(C)]
@@ -1382,6 +1390,17 @@ impl Renderer {
         any
     }
 
+/// The size at which a body `body_height` tall fills `share` (0 to 1) of the
+    /// viewport's height at the point being looked at.
+    pub fn view_fill_scale(&self, body_height: f32, share: f32) -> f32 {
+        scale_to_fill_view(
+            self.orbit_distance,
+            std::f32::consts::FRAC_PI_4,
+            body_height,
+            share,
+        )
+    }
+
     /// Moves the camera closer (a factor below 1) or farther away (above 1),
     /// within sensible limits.
     pub fn zoom(&mut self, factor: f32) {
@@ -1828,9 +1847,6 @@ pub fn update_vertex_weights(&self, weights: &[crate::rig::skinning::VertexWeigh
         );
     }
 
-    /// Switches dual quaternion skinning on or off for the object at `index`.
-    /// The scene holds the real setting; this is its GPU-side copy. False,
-    /// changing nothing, if there is no such object.
     pub fn set_object_preserve_volume(&mut self, index: usize, enabled: bool) -> bool {
         match self.objects.get_mut(index) {
             Some(object) => {
@@ -1862,9 +1878,6 @@ pub fn update_vertex_weights(&self, weights: &[crate::rig::skinning::VertexWeigh
         );
     }
 
-    /// Tells the renderer what the world looks like: the colour behind the
-    /// objects and how strong the studio light is. The scene is the source
-    /// of truth, so this is called after anything that changes it.
     pub fn set_world(&mut self, world: &crate::scene::world::World) {
         self.background_top = world.background_top;
         self.gradient_on = world.gradient;
@@ -2404,6 +2417,18 @@ mod tests {
         assert!(distance.is_none());
         // A perspective view still gets a distance.
         assert!(frame_bounds(point, point, fov, 1.5, false).1.is_some());
+    }
+
+    #[test]
+    fn a_body_scaled_to_fill_the_view_spans_the_asked_share_of_its_height() {
+        let fov = std::f32::consts::FRAC_PI_4;
+        let distance = 5.0;
+        let scale = scale_to_fill_view(distance, fov, 2.0, 0.75);
+        // At that distance the view shows this much height.
+        let visible = 2.0 * distance * (fov * 0.5).tan();
+        assert!((2.0 * scale - 0.75 * visible).abs() < 1e-5);
+        // Farther away, the same share needs a bigger body.
+        assert!(scale_to_fill_view(10.0, fov, 2.0, 0.75) > scale);
     }
 
     #[test]
