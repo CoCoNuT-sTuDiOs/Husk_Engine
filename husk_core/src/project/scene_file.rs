@@ -68,12 +68,20 @@ struct ParentData {
 }
 
 #[derive(Serialize, Deserialize)]
+struct TwistData {
+    source_role: String,
+    share: f32,
+}
+
+#[derive(Serialize, Deserialize)]
 struct BoneData {
     name: String,
     parent: Option<usize>,
     position: [f32; 3],
     #[serde(default)]
     role: Option<String>,
+    #[serde(default)]
+    twist: Option<TwistData>,
     rotation: [f32; 4],
     scale: [f32; 3],
 }
@@ -380,6 +388,10 @@ fn object_data(
                 position: bone.local_position.to_array(),
                 rotation: bone.local_rotation.to_array(),
                 scale: bone.local_scale.to_array(),
+                twist: bone.twist.as_ref().map(|rule| TwistData {
+                    source_role: rule.source_role.clone(),
+                    share: rule.share,
+                }),
                 role: bone.role.clone(),
             })
             .collect(),
@@ -676,6 +688,10 @@ fn object_from_data(
             local_position: glam::Vec3::from_array(bone.position),
             local_rotation: bone_rotation,
             local_scale: glam::Vec3::from_array(bone.scale),
+            twist: bone.twist.as_ref().map(|rule| crate::rig::twist::Twist {
+                source_role: rule.source_role.clone(),
+                share: if rule.share.is_finite() { rule.share } else { 0.0 },
+            }),
             role: bone.role.clone(),
         });
     }
@@ -1056,6 +1072,37 @@ mod tests {
         // New objects never take an id that is already in use.
         let highest = loaded.objects.iter().map(|object| object.id).max().unwrap();
         assert!(loaded.next_id >= highest);
+    }
+
+    #[test]
+    fn a_role_and_a_twist_rule_are_saved_and_open_the_same() {
+        let path = temp_path("twist");
+        let mut scene = sample_scene();
+        let body = &mut scene.objects[1];
+        body.skeleton.bones[0].role = Some(String::from("leftLowerArm"));
+        body.skeleton.bones[1].role = Some(String::from("leftHand"));
+        let helper = body
+            .skeleton
+            .add_bone("twist", Some(0), Vec3::new(0.0, 0.5, 0.0));
+        body.skeleton.bones[helper].twist = Some(crate::rig::twist::Twist {
+            source_role: String::from("leftHand"),
+            share: 0.25,
+        });
+        write_scene(&path, &scene).unwrap();
+        let loaded = read_scene(&path).unwrap();
+        std::fs::remove_file(&path).ok();
+
+        let bones = &loaded.objects[1].skeleton.bones;
+        assert_eq!(bones.len(), 3);
+        assert_eq!(bones[0].role.as_deref(), Some("leftLowerArm"));
+        assert!(bones[1].twist.is_none());
+        assert_eq!(
+            bones[2].twist,
+            Some(crate::rig::twist::Twist {
+                source_role: String::from("leftHand"),
+                share: 0.25,
+            })
+        );
     }
 
     #[test]

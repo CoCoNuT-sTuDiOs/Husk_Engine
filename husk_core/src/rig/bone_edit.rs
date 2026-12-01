@@ -504,6 +504,14 @@ pub fn symmetrize(skeleton: &mut Skeleton, index: usize) -> Option<Vec<usize>> {
                 .filter(|flipped| Some(flipped.as_str()) != original)
         };
         skeleton.bones[new_index].role = flipped_role;
+        // A twist rule is copied with the side of the joint it follows flipped.
+        let flipped_twist = skeleton.bones[bone].twist.as_ref().map(|rule| {
+            crate::rig::twist::Twist {
+                source_role: flip_side_name(&rule.source_role),
+                share: rule.share,
+            }
+        });
+        skeleton.bones[new_index].twist = flipped_twist;
         copy_of[bone] = Some(new_index);
         made.push(new_index);
     }

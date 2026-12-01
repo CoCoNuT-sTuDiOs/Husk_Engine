@@ -41,11 +41,10 @@ impl Pose {
     pub fn posed_world_matrices(&self, skeleton: &Skeleton) -> Vec<glam::Mat4> {
         let mut world = vec![glam::Mat4::IDENTITY; skeleton.bones.len()];
         for (i, bone) in skeleton.bones.iter().enumerate() {
-            let offset = self
-                .rotations
-                .get(i)
-                .copied()
-                .unwrap_or(glam::Quat::IDENTITY);
+
+                        // A joint with a twist rule turns by its share of the twist of the
+            // joint it follows (see rig::twist); any other has its own rotation.
+            let offset = crate::rig::twist::effective_rotation(skeleton, &self.rotations, i);
             world[i] = match bone.parent {
                 Some(parent_index) => {
                     let bind_local = glam::Mat4::from_scale_rotation_translation(

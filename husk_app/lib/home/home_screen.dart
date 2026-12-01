@@ -50,6 +50,7 @@ class HomeScreen extends StatefulWidget {
 
 class _HomeScreenState extends State<HomeScreen> {
   List<rust.ProjectCard> _projects = const [];
+  List<rust.ProjectCard> _recent = const [];
   final Map<String, ui.Image> _thumbnails = {};
   int _limit = 2;
 
@@ -70,8 +71,10 @@ class _HomeScreenState extends State<HomeScreen> {
   void _reload() {
     final projects = rust.homeProjects();
     final limit = rust.homeProjectLimit().toInt();
+    final recent = rust.homeRecentProjects();
     setState(() {
       _projects = projects;
+      _recent = recent;
       _limit = limit;
     });
     for (final project in projects) {
@@ -162,7 +165,13 @@ class _HomeScreenState extends State<HomeScreen> {
                   const _HeroBanner(),
                   Padding(
                     padding: const EdgeInsets.fromLTRB(32, 28, 32, 32),
-                    child: _mainColumn(full),
+                  child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        _mainColumn(full),
+                        if (_recent.length > _slotRecents.length) _recentSection(),
+                      ],
+                    ),
                   ),
                 ],
               ),
@@ -208,12 +217,57 @@ class _HomeScreenState extends State<HomeScreen> {
                         onOpen: () => widget.onOpenProject(_projects[i].path),
                         onDelete: () => _delete(_projects[i]),
                       )
-                    : _EmptyRow(onTap: _newProject),
+                : (i - _projects.length) < _slotRecents.length
+                        ? _recentCard(_slotRecents[i - _projects.length])
+                        : _EmptyRow(onTap: _newProject),
               ),
             ],
           ],
         ),
       ],
+    );
+  }
+
+
+
+/// The recent files that fill the project slots Husk's own folder leaves free.
+  List<rust.ProjectCard> get _slotRecents {
+    final free = _limit - _projects.length;
+    return free <= 0 ? const [] : _recent.take(free).toList();
+  }
+
+  /// A recent file shown in a slot: it can be opened, or taken off the list (its
+  /// file is not deleted).
+  Widget _recentCard(rust.ProjectCard project) {
+    return _ProjectRow(
+      project: project,
+      image: null,
+      onOpen: () => widget.onOpenProject(project.path),
+      onDelete: () => _forget(project),
+      deleteLabel: 'Remove from list',
+    );
+  }
+
+  void _forget(rust.ProjectCard project) {
+    rust.homeForgetProject(path: project.path);
+    _reload();
+  }
+
+  /// The projects opened or saved lately from outside Husk's own folder.
+  Widget _recentSection() {
+    return Padding(
+      padding: const EdgeInsets.only(top: 30),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          const _SectionLabel('Recent files'),
+          for (final project in _recent.skip(_slotRecents.length))
+            _RecentRow(
+              project: project,
+              onOpen: () => widget.onOpenProject(project.path),
+            ),
+        ],
+      ),
     );
   }
 
@@ -286,6 +340,73 @@ class _HomeScreenState extends State<HomeScreen> {
             onTap: widget.onShowAbout,
           ),
         ],
+      ),
+    );
+  }
+}
+
+/// One recent project from outside Husk's own folder: its name, where it is and
+/// when it changed. A tap opens it.
+class _RecentRow extends StatelessWidget {
+  const _RecentRow({required this.project, required this.onOpen});
+
+  final rust.ProjectCard project;
+  final VoidCallback onOpen;
+
+  @override
+  Widget build(BuildContext context) {
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 6),
+      child: Material(
+        color: HuskColors.panel,
+        borderRadius: BorderRadius.circular(8),
+        child: InkWell(
+          onTap: onOpen,
+          borderRadius: BorderRadius.circular(8),
+          hoverColor: HuskColors.elevated,
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+            child: Row(
+              children: [
+                const Icon(
+                  Icons.insert_drive_file_outlined,
+                  size: 18,
+                  color: HuskColors.orange,
+                ),
+                const SizedBox(width: 12),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        project.name,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: const TextStyle(
+                          fontSize: 14,
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
+                      const SizedBox(height: 2),
+                      Text(
+                        project.path,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: HuskText.readout,
+                      ),
+                    ],
+                  ),
+                ),
+                const SizedBox(width: 12),
+                Text(
+                  'Changed ${_agoText(project.secondsAgo.toInt())}'
+                  '  ·  ${_sizeText(project.bytes.toInt())}',
+                  style: HuskText.readout,
+                ),
+              ],
+            ),
+          ),
+        ),
       ),
     );
   }
@@ -603,13 +724,14 @@ class _ProjectRow extends StatelessWidget {
     required this.image,
     required this.onOpen,
     required this.onDelete,
+    this.deleteLabel = 'Delete',
   });
 
   final rust.ProjectCard project;
   final ui.Image? image;
   final VoidCallback onOpen;
-  final VoidCallback onDelete;
-
+final VoidCallback onDelete;
+  final String deleteLabel;
   @override
   Widget build(BuildContext context) {
     final initial = project.name.isEmpty
@@ -683,12 +805,12 @@ class _ProjectRow extends StatelessWidget {
                           onDelete();
                         }
                       },
-                      itemBuilder: (_) => const [
+                      itemBuilder: (_) => [
                         PopupMenuItem(value: 'open', child: Text('Open')),
                         PopupMenuItem(
                           value: 'delete',
                           child: Text(
-                            'Delete',
+                            'deleteLabel',
                             style: TextStyle(color: HuskColors.error),
                           ),
                         ),
@@ -753,7 +875,7 @@ class _EmptyRow extends StatelessWidget {
 class _DashedBorderPainter extends CustomPainter {
   const _DashedBorderPainter({required this.color});
   final Color color;
-    final double radius = 12;
+  final double radius = 12;
   final double dash = 8;
   final double gap = 6;
 

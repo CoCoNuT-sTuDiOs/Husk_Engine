@@ -180,6 +180,10 @@ const List<ShortcutSection> shortcutSections = [
     ),
     ShortcutEntry('Drag (Move tool, Pose Mode)', 'Move the whole character'),
     ShortcutEntry(
+      'Drag the ring round the selected joint (Select tool, Pose Mode)',
+      'Roll that joint about its own bone: for the wrist, the hand turns and the forearm twists with it. A drag that starts anywhere else poses or orbits as usual',
+    ),
+    ShortcutEntry(
       'Drag an arrow (Move object tool)',
       'Move the object along that axis',
     ),

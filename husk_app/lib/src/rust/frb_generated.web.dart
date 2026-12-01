@@ -51,6 +51,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   dco_decode_box_autoadd_record_f_32_f_32_f_32_f_32(dynamic raw);
 
   @protected
+  ((double, double, double), (double, double, double))
+  dco_decode_box_autoadd_record_record_f_32_f_32_f_32_record_f_32_f_32_f_32(
+    dynamic raw,
+  );
+
+  @protected
   ((double, double), (double, double))
   dco_decode_box_autoadd_record_record_f_32_f_32_record_f_32_f_32(dynamic raw);
 
@@ -136,6 +142,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   dco_decode_opt_box_autoadd_record_f_32_f_32_f_32_f_32(dynamic raw);
 
   @protected
+  ((double, double, double), (double, double, double))?
+  dco_decode_opt_box_autoadd_record_record_f_32_f_32_f_32_record_f_32_f_32_f_32(
+    dynamic raw,
+  );
+
+  @protected
   ((double, double), (double, double))?
   dco_decode_opt_box_autoadd_record_record_f_32_f_32_record_f_32_f_32(
     dynamic raw,
@@ -185,6 +197,10 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   (List<String>, BigInt) dco_decode_record_list_string_usize(dynamic raw);
+
+  @protected
+  ((double, double, double), (double, double, double))
+  dco_decode_record_record_f_32_f_32_f_32_record_f_32_f_32_f_32(dynamic raw);
 
   @protected
   ((double, double, double), (double, double, double), (double, double, double))
@@ -266,6 +282,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   (double, double, double, double)
   sse_decode_box_autoadd_record_f_32_f_32_f_32_f_32(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  ((double, double, double), (double, double, double))
+  sse_decode_box_autoadd_record_record_f_32_f_32_f_32_record_f_32_f_32_f_32(
     SseDeserializer deserializer,
   );
 
@@ -375,6 +397,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  ((double, double, double), (double, double, double))?
+  sse_decode_opt_box_autoadd_record_record_f_32_f_32_f_32_record_f_32_f_32_f_32(
+    SseDeserializer deserializer,
+  );
+
+  @protected
   ((double, double), (double, double))?
   sse_decode_opt_box_autoadd_record_record_f_32_f_32_record_f_32_f_32(
     SseDeserializer deserializer,
@@ -438,6 +466,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   (List<String>, BigInt) sse_decode_record_list_string_usize(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  ((double, double, double), (double, double, double))
+  sse_decode_record_record_f_32_f_32_f_32_record_f_32_f_32_f_32(
     SseDeserializer deserializer,
   );
 
@@ -535,6 +569,13 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   void sse_encode_box_autoadd_record_f_32_f_32_f_32_f_32(
     (double, double, double, double) self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void
+  sse_encode_box_autoadd_record_record_f_32_f_32_f_32_record_f_32_f_32_f_32(
+    ((double, double, double), (double, double, double)) self,
     SseSerializer serializer,
   );
 
@@ -671,6 +712,13 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void
+  sse_encode_opt_box_autoadd_record_record_f_32_f_32_f_32_record_f_32_f_32_f_32(
+    ((double, double, double), (double, double, double))? self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_opt_box_autoadd_record_record_f_32_f_32_record_f_32_f_32(
     ((double, double), (double, double))? self,
     SseSerializer serializer,
@@ -751,6 +799,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   void sse_encode_record_list_string_usize(
     (List<String>, BigInt) self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_record_record_f_32_f_32_f_32_record_f_32_f_32_f_32(
+    ((double, double, double), (double, double, double)) self,
     SseSerializer serializer,
   );
 

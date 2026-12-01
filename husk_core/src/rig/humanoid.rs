@@ -13,10 +13,10 @@
 //! the right side is made by mirroring (`bone_edit::symmetrize`), so a later
 //! template, or an add-on, can bring a table of its own.
 
-use glam::Vec3;
-
+use glam::{Quat, Vec3};
 
 use crate::rig::bone_edit::{flip_side_name, symmetrize};
+use crate::rig::twist::Twist;
 use crate::rig::Skeleton;
 
 /// One joint of a template.
@@ -318,7 +318,15 @@ pub fn add_tier(skeleton: &mut Skeleton, tier: &[TierJoint]) -> bool {
     let scale = gap / template_gap;
     let anchor = at(head);
     let middle = at(hips).x;
-    add_tier_in_frame(skeleton, tier, anchor, template_head, scale, middle)
+    add_tier_in_frame(
+        skeleton,
+        tier,
+        anchor,
+        template_head,
+        scale,
+        middle,
+        Quat::IDENTITY,
+    )
 }
 
 /// Adds the joints of `tier`, placed from `anchor` (where the table's
@@ -332,9 +340,13 @@ fn add_tier_in_frame(
     template_anchor: Vec3,
     scale: f32,
     middle: f32,
+    // Turns the table's offsets from its anchor before they are scaled and put in
+    // place (the identity leaves them as they are).
+    rotation: Quat,
 ) -> bool {
     for joint in tier {
-        let here = anchor + (Vec3::from_array(joint.position) - template_anchor) * scale;
+        let here =
+            anchor + rotation * ((Vec3::from_array(joint.position) - template_anchor) * scale);
         let Some(parent) = bone_with_role(skeleton, joint.parent_role) else {
             continue;
         };
@@ -530,13 +542,192 @@ pub fn add_face_tier(skeleton: &mut Skeleton, tier: &[TierJoint]) -> bool {
     if !(gap > 1e-6) {
         return false;
     }
-    add_tier_in_frame(skeleton, tier, jaw_at, jaw_template, gap / template_gap, jaw_at.x)
+    add_tier_in_frame(
+        skeleton,
+        tier,
+        jaw_at,
+        jaw_template,
+        gap / template_gap,
+        jaw_at.x,
+        Quat::IDENTITY,
+    )
 }
 
 /// Adds Face Full (the lips, brows, lids, cheeks and nose) to a skeleton that
 /// has Face Basic. False, changing nothing, as for `add_face_tier`.
 pub fn add_face_full(skeleton: &mut Skeleton) -> bool {
     add_face_tier(skeleton, &FACE_FULL)
+}
+
+
+/// One twist joint: a joint that hangs from a limb joint, lies on the line from
+/// it to the joint it follows, and takes a share of that joint's twist (see
+/// `rig::twist`).
+pub struct TwistJoint {
+    pub name: &'static str,
+    pub role: &'static str,
+    /// The role of the limb joint it hangs from (the forearm joint, at the elbow).
+    pub parent_role: &'static str,
+    /// The role of the joint whose twist it takes (the hand, at the wrist). It
+    /// must hang from the same limb joint.
+    pub source_role: &'static str,
+    /// How far along the line from the limb joint to the followed joint it sits,
+    /// strictly between 0 and 1. That is also its share of the twist.
+    pub along: f32,
+}
+
+/// Two twist joints on each forearm, a third and two thirds of the way from the
+/// elbow to the wrist, the way Blender's twist bones on a forearm are spaced and
+/// graded.
+pub const FOREARM_TWIST: [TwistJoint; 4] = [
+    TwistJoint { name: "forearm_twist1.L", role: "leftLowerArmTwist1", parent_role: "leftLowerArm", source_role: "leftHand", along: 1.0 / 3.0 },
+    TwistJoint { name: "forearm_twist2.L", role: "leftLowerArmTwist2", parent_role: "leftLowerArm", source_role: "leftHand", along: 2.0 / 3.0 },
+    TwistJoint { name: "forearm_twist1.R", role: "rightLowerArmTwist1", parent_role: "rightLowerArm", source_role: "rightHand", along: 1.0 / 3.0 },
+    TwistJoint { name: "forearm_twist2.R", role: "rightLowerArmTwist2", parent_role: "rightLowerArm", source_role: "rightHand", along: 2.0 / 3.0 },
+];
+
+/// Adds the joints of `tier` to a skeleton, each on the line from its limb joint
+/// to the joint it follows, with the twist rule that goes with it. False, changing
+/// nothing, when a role of the tier is already in the skeleton, a limb joint or a
+/// followed joint is missing, a followed joint does not hang from its limb joint,
+/// or a joint is not strictly between the two.
+pub fn add_twist_tier(skeleton: &mut Skeleton, tier: &[TwistJoint]) -> bool {
+    if tier
+        .iter()
+        .any(|joint| bone_with_role(skeleton, joint.role).is_some())
+    {
+        return false;
+    }
+    for joint in tier {
+        let (Some(parent), Some(source)) = (
+            bone_with_role(skeleton, joint.parent_role),
+            bone_with_role(skeleton, joint.source_role),
+        ) else {
+            return false;
+        };
+        if skeleton.bones[source].parent != Some(parent)
+            || !(joint.along > 0.0 && joint.along < 1.0)
+        {
+            return false;
+        }
+    }
+    for joint in tier {
+        let (Some(parent), Some(source)) = (
+            bone_with_role(skeleton, joint.parent_role),
+            bone_with_role(skeleton, joint.source_role),
+        ) else {
+            continue;
+        };
+        let world = skeleton.world_bind_matrices();
+        let from = world[parent].transform_point3(Vec3::ZERO);
+        let to = world[source].transform_point3(Vec3::ZERO);
+        let here = from + (to - from) * joint.along;
+        let local = world[parent].inverse().transform_point3(here);
+        let index = skeleton.add_bone(joint.name, Some(parent), local);
+        skeleton.bones[index].role = Some(joint.role.to_string());
+        skeleton.bones[index].twist = Some(Twist {
+            source_role: joint.source_role.to_string(),
+            share: joint.along,
+        });
+    }
+    true
+}
+
+/// Adds the twist joints of both forearms to a human body. False, changing
+/// nothing, as for `add_twist_tier`.
+pub fn add_forearm_twist(skeleton: &mut Skeleton) -> bool {
+    add_twist_tier(skeleton, &FOREARM_TWIST)
+}
+
+/// The fingers of the left hand: 15 joints, VRM's thumb metacarpal, proximal and
+/// distal, and the proximal, intermediate and distal joint of the index, middle,
+/// ring and little finger. Each is at the head of the Rigify bone named in its
+/// comment (see the top of this file), in Husk's axes, and the names are
+/// Rigify's. Rigify's palm bones are not used: VRM has none, and the fingers hang
+/// from the hand. The right hand is made by mirroring.
+pub const FINGERS: [TierJoint; 15] = [
+    // thumb.01.L
+    TierJoint { name: "thumb.01.L", role: "leftThumbMetacarpal", parent_role: "leftHand", position: [0.6705, 1.2738, -0.0214] },
+    // thumb.02.L
+    TierJoint { name: "thumb.02.L", role: "leftThumbProximal", parent_role: "leftThumbMetacarpal", position: [0.6857, 1.2404, -0.0015] },
+    // thumb.03.L
+    TierJoint { name: "thumb.03.L", role: "leftThumbDistal", parent_role: "leftThumbProximal", position: [0.7056, 1.2145, 0.0057] },
+    // f_index.01.L
+    TierJoint { name: "f_index.01.L", role: "leftIndexProximal", parent_role: "leftHand", position: [0.7464, 1.2482, -0.0051] },
+    // f_index.02.L
+    TierJoint { name: "f_index.02.L", role: "leftIndexIntermediate", parent_role: "leftIndexProximal", position: [0.7718, 1.2112, -0.0013] },
+    // f_index.03.L
+    TierJoint { name: "f_index.03.L", role: "leftIndexDistal", parent_role: "leftIndexIntermediate", position: [0.7840, 1.1858, 0.0003] },
+    // f_middle.01.L
+    TierJoint { name: "f_middle.01.L", role: "leftMiddleProximal", parent_role: "leftHand", position: [0.7518, 1.2487, -0.0277] },
+    // f_middle.02.L
+    TierJoint { name: "f_middle.02.L", role: "leftMiddleIntermediate", parent_role: "leftMiddleProximal", position: [0.7762, 1.2058, -0.0234] },
+    // f_middle.03.L
+    TierJoint { name: "f_middle.03.L", role: "leftMiddleDistal", parent_role: "leftMiddleIntermediate", position: [0.7851, 1.1749, -0.0218] },
+    // f_ring.01.L
+    TierJoint { name: "f_ring.01.L", role: "leftRingProximal", parent_role: "leftHand", position: [0.7540, 1.2482, -0.0521] },
+    // f_ring.02.L
+    TierJoint { name: "f_ring.02.L", role: "leftRingIntermediate", parent_role: "leftRingProximal", position: [0.7715, 1.2070, -0.0499] },
+    // f_ring.03.L
+    TierJoint { name: "f_ring.03.L", role: "leftRingDistal", parent_role: "leftRingIntermediate", position: [0.7794, 1.1762, -0.0494] },
+    // f_pinky.01.L
+    TierJoint { name: "f_pinky.01.L", role: "leftLittleProximal", parent_role: "leftHand", position: [0.7528, 1.2428, -0.0763] },
+    // f_pinky.02.L
+    TierJoint { name: "f_pinky.02.L", role: "leftLittleIntermediate", parent_role: "leftLittleProximal", position: [0.7589, 1.2156, -0.0765] },
+    // f_pinky.03.L
+    TierJoint { name: "f_pinky.03.L", role: "leftLittleDistal", parent_role: "leftLittleIntermediate", position: [0.7618, 1.1932, -0.0770] },
+];
+
+/// Adds a tier that belongs to the hands to a skeleton that has the arms of a
+/// human body (the roles "leftLowerArm", "leftHand" and "hips"). It is placed
+/// from the left hand, scaled by the length of the forearm and turned to follow
+/// the way the forearm really lies, and mirrored across the body's middle line
+/// (the x of the hips). False, changing nothing, when the skeleton has no such
+/// arm, a joint has no parent to hang below, or a role of the tier is already in
+/// the skeleton.
+pub fn add_hand_tier(skeleton: &mut Skeleton, tier: &[TierJoint]) -> bool {
+    if tier
+        .iter()
+        .any(|joint| bone_with_role(skeleton, joint.role).is_some())
+    {
+        return false;
+    }
+    let (Some(forearm), Some(hand), Some(hips)) = (
+        bone_with_role(skeleton, "leftLowerArm"),
+        bone_with_role(skeleton, "leftHand"),
+        bone_with_role(skeleton, "hips"),
+    ) else {
+        return false;
+    };
+    let mut known: Vec<String> = skeleton
+        .bones
+        .iter()
+        .filter_map(|bone| bone.role.clone())
+        .collect();
+    for joint in tier {
+        if !known.iter().any(|role| role == joint.parent_role) {
+            return false;
+        }
+        known.push(joint.role.to_string());
+    }
+    let world = skeleton.world_bind_matrices();
+    let at = |index: usize| world[index].transform_point3(Vec3::ZERO);
+    let template_hand = Vec3::from_array(HUMANOID_BASE[9].position);
+    let template_arm = template_hand - Vec3::from_array(HUMANOID_BASE[8].position);
+    let arm = at(hand) - at(forearm);
+    if !(arm.length() > 1e-6) {
+        return false;
+    }
+    let scale = arm.length() / template_arm.length();
+    let rotation = Quat::from_rotation_arc(template_arm.normalize(), arm.normalize());
+    let (anchor, middle) = (at(hand), at(hips).x);
+    add_tier_in_frame(skeleton, tier, anchor, template_hand, scale, middle, rotation)
+}
+
+/// Adds the fingers of both hands (30 joints) to a human body. False, changing
+/// nothing, as for `add_hand_tier`.
+pub fn add_fingers(skeleton: &mut Skeleton) -> bool {
+    add_hand_tier(skeleton, &FINGERS)
 }
 
 #[cfg(test)]
@@ -1067,6 +1258,197 @@ fn face_full_hangs_the_lower_face_from_the_jaw_and_the_rest_from_the_head_as_in_
         assert!(((corner.y - jaw.y) - (1.8074 - 1.8738) * scale).abs() < 1e-4);
         assert!(corner.x > 5.0);
         assert!((corner.x + at(&skeleton, "lip_corner.R").x - 10.0).abs() < 1e-4);
+    }
+
+    #[test]
+fn forearm_twist_joints_sit_a_third_and_two_thirds_of_the_way_from_the_elbow_to_the_wrist() {
+        let mut skeleton = human();
+        assert!(add_forearm_twist(&mut skeleton));
+        assert_eq!(skeleton.bones.len(), 26);
+        for (side, source) in [("L", "leftHand"), ("R", "rightHand")] {
+            let elbow = at(&skeleton, &format!("forearm.{side}"));
+            let wrist = at(&skeleton, &format!("hand.{side}"));
+            let forearm = index_of(&skeleton, &format!("forearm.{side}"));
+            for (number, share) in [(1, 1.0f32 / 3.0), (2, 2.0f32 / 3.0)] {
+                let name = format!("forearm_twist{number}.{side}");
+                assert!(close(at(&skeleton, &name), elbow + (wrist - elbow) * share), "{name}");
+                let bone = &skeleton.bones[index_of(&skeleton, &name)];
+                assert_eq!(bone.parent, Some(forearm), "{name}");
+                let rule = bone.twist.as_ref().expect("a twist rule");
+                assert_eq!(rule.source_role, source);
+                assert!((rule.share - share).abs() < 1e-6);
+            }
+        }
+    }
+
+    #[test]
+    fn forearm_twist_needs_a_body_with_hands_and_is_added_only_once() {
+        let mut empty = Skeleton::default();
+        assert!(!add_forearm_twist(&mut empty));
+
+        let mut skeleton = human();
+        assert!(add_forearm_twist(&mut skeleton));
+        assert!(!add_forearm_twist(&mut skeleton));
+        assert_eq!(skeleton.bones.len(), 26);
+
+        // A body whose hand was deleted has nothing to follow, so nothing is added.
+        let mut handless = human();
+        let hand = index_of(&handless, "hand.R");
+        crate::rig::bone_edit::remove_bone(&mut handless, hand);
+        assert!(!add_forearm_twist(&mut handless));
+        assert_eq!(handless.bones.len(), 21);
+    }
+
+    #[test]
+    fn turning_the_hand_about_the_forearm_turns_the_twist_joints_by_their_share() {
+        let mut skeleton = human();
+        assert!(add_forearm_twist(&mut skeleton));
+        let axis = (at(&skeleton, "hand.L") - at(&skeleton, "forearm.L")).normalize();
+        let hand = index_of(&skeleton, "hand.L");
+        let mut pose = crate::animation::pose::Pose::rest_for(&skeleton);
+        assert!(pose.set_rotation(hand, glam::Quat::from_axis_angle(axis, 90f32.to_radians())));
+        let world = pose.posed_world_matrices(&skeleton);
+        let side = axis.any_orthonormal_vector();
+        for (name, degrees) in [
+            ("forearm_twist1.L", 30.0f32),
+            ("forearm_twist2.L", 60.0),
+            ("hand.L", 90.0),
+        ] {
+            let want = glam::Quat::from_axis_angle(axis, degrees.to_radians()) * side;
+            let got = world[index_of(&skeleton, name)].transform_vector3(side);
+            assert!(close(got, want), "{name}");
+        }
+        // The other arm does not move.
+        let right = world[index_of(&skeleton, "forearm_twist2.R")].transform_vector3(side);
+        assert!(close(right, side));
+    }
+
+    #[test]
+    fn mirroring_a_forearm_with_its_twist_joints_copies_the_rules_with_the_side_flipped() {
+        let mut skeleton = human();
+        assert!(add_forearm_twist(&mut skeleton));
+        let forearm = index_of(&skeleton, "forearm.L");
+        let made = symmetrize(&mut skeleton, forearm).expect("the forearm exists");
+        // The forearm, the hand and the two twist joints, in that order.
+        assert_eq!(made.len(), 4);
+        let rule = skeleton.bones[made[2]].twist.as_ref().expect("a twist rule");
+        assert_eq!(rule.source_role, "rightHand");
+        assert!((rule.share - 1.0 / 3.0).abs() < 1e-6);
+        assert_eq!(
+            skeleton.bones[made[2]].role.as_deref(),
+            Some("rightLowerArmTwist1")
+        );
+    }
+
+    #[test]
+    fn the_fingers_are_15_joints_a_hand_with_the_right_roles_parents_and_places() {
+        let mut skeleton = human();
+        assert!(add_fingers(&mut skeleton));
+        assert_eq!(skeleton.bones.len(), 22 + 30);
+        let parent_name = |name: &str| {
+            skeleton.bones[index_of(&skeleton, name)]
+                .parent
+                .map(|parent| skeleton.bones[parent].name.clone())
+        };
+        assert_eq!(parent_name("f_index.01.L").as_deref(), Some("hand.L"));
+        assert_eq!(parent_name("f_index.02.L").as_deref(), Some("f_index.01.L"));
+        assert_eq!(parent_name("f_index.03.L").as_deref(), Some("f_index.02.L"));
+        assert_eq!(parent_name("thumb.01.L").as_deref(), Some("hand.L"));
+        assert_eq!(parent_name("thumb.03.R").as_deref(), Some("thumb.02.R"));
+        assert_eq!(parent_name("f_pinky.01.R").as_deref(), Some("hand.R"));
+
+        let role = |name: &str| skeleton.bones[index_of(&skeleton, name)].role.clone();
+        assert_eq!(role("f_middle.02.L").as_deref(), Some("leftMiddleIntermediate"));
+        assert_eq!(role("f_middle.02.R").as_deref(), Some("rightMiddleIntermediate"));
+        assert_eq!(role("thumb.01.L").as_deref(), Some("leftThumbMetacarpal"));
+        assert_eq!(role("f_pinky.03.R").as_deref(), Some("rightLittleDistal"));
+
+        // The default human is as in the table, so the hand is too.
+        assert!(close(at(&skeleton, "f_index.01.L"), Vec3::new(0.7464, 1.2482, -0.0051)));
+        assert!(close(at(&skeleton, "f_pinky.03.R"), Vec3::new(-0.7618, 1.1932, -0.0770)));
+
+        // Fifteen on each hand.
+        let on_the_left = skeleton
+            .bones
+            .iter()
+            .filter(|bone| {
+                bone.role.as_deref().is_some_and(|role| {
+                    ["leftThumb", "leftIndex", "leftMiddle", "leftRing", "leftLittle"]
+                        .iter()
+                        .any(|prefix| role.starts_with(prefix))
+                })
+            })
+            .count();
+        assert_eq!(on_the_left, 15);
+    }
+
+    #[test]
+    fn the_fingers_follow_the_direction_and_size_of_a_fitted_arm_and_the_middle_line() {
+        let mut marks = block_man();
+        for point in [
+            &mut marks.chin,
+            &mut marks.groin,
+            &mut marks.wrist,
+            &mut marks.elbow,
+            &mut marks.knee,
+        ] {
+            point.x += 5.0;
+        }
+        let mut skeleton = fitted(&marks);
+        assert!(add_fingers(&mut skeleton));
+        let elbow = at(&skeleton, "forearm.L");
+        let wrist = at(&skeleton, "hand.L");
+        let along = (wrist - elbow).normalize();
+
+        // The middle fingertip joint goes on beyond the wrist, along the forearm.
+        let tip = at(&skeleton, "f_middle.03.L");
+        assert!((tip - wrist).dot(along) > 0.5 * (tip - wrist).length());
+        // And it is as far from the wrist as in the table, times the arm's scale.
+        let template_arm = (Vec3::from_array(HUMANOID_BASE[9].position)
+            - Vec3::from_array(HUMANOID_BASE[8].position))
+        .length();
+        let scale = (wrist - elbow).length() / template_arm;
+        let template_reach = (Vec3::from_array(FINGERS[8].position)
+            - Vec3::from_array(HUMANOID_BASE[9].position))
+        .length();
+        assert!(((tip - wrist).length() - template_reach * scale).abs() < 1e-4);
+
+        // The right hand is the left one mirrored across the body's middle, x = 5.
+        let right = at(&skeleton, "f_middle.03.R");
+        assert!((tip.x + right.x - 10.0).abs() < 1e-4);
+        assert!((tip.y - right.y).abs() < 1e-5);
+        assert!((tip.z - right.z).abs() < 1e-5);
+    }
+
+    #[test]
+    fn fingers_need_the_arms_and_hands_and_are_added_only_once() {
+        let mut empty = Skeleton::default();
+        assert!(!add_fingers(&mut empty));
+
+        let mut skeleton = human();
+        assert!(add_fingers(&mut skeleton));
+        assert!(!add_fingers(&mut skeleton));
+        assert_eq!(skeleton.bones.len(), 52);
+
+        // A body whose hand was deleted has nothing to hang the fingers from.
+        let mut handless = human();
+        let hand = index_of(&handless, "hand.L");
+        crate::rig::bone_edit::remove_bone(&mut handless, hand);
+        assert!(!add_fingers(&mut handless));
+        assert_eq!(handless.bones.len(), 21);
+    }
+
+    #[test]
+    fn a_human_with_every_part_stays_inside_the_joint_limit() {
+        let mut skeleton = human();
+        assert!(add_forearm_twist(&mut skeleton));
+        assert!(add_face_basic(&mut skeleton));
+        assert!(add_face_full(&mut skeleton));
+        assert!(add_fingers(&mut skeleton));
+        // 22 body + 4 twist + 3 face + 28 face details + 30 fingers.
+        assert_eq!(skeleton.bones.len(), 87);
+        // The GPU holds 128 bones and the last slot is the one that stays put.
+        assert!(skeleton.bones.len() < 127);
     }
 
     #[test]

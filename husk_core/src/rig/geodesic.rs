@@ -52,6 +52,13 @@ pub fn compute_geodesic_weights(
     // Parts too fine for the voxel grid (fingers a hair apart) can look
     // joined to it, but the skeleton knows they are on different branches.
     restrict_to_chain(&mut weights, skeleton);
+    // The forearm's weight is spread along the limb to its twist joints.
+    crate::rig::twist::distribute_twist_weights(
+        &mut weights,
+        skeleton,
+        world_bind_matrices,
+        positions,
+    );
     Some(weights)
 }
 
@@ -85,11 +92,16 @@ skeleton: &Skeleton,
         .collect();
     let owned_segments: Vec<Vec<(Vec3, Vec3)>> = (0..skeleton.bones.len())
         .map(|joint| {
+            // A twist joint has no skin of its own to flood from: its share comes
+            // from the forearm's weights (see rig::twist).
+            if skeleton.bones[joint].twist.is_some() {
+                return Vec::new();
+            }
             let mut segments: Vec<(Vec3, Vec3)> = skeleton
                 .bones
                 .iter()
                 .enumerate()
-                .filter(|(_, bone)| bone.parent == Some(joint))
+                .filter(|(_, bone)| bone.parent == Some(joint) && bone.twist.is_none())
                 .map(|(child, _)| (joint_positions[joint], joint_positions[child]))
                 .collect();
             if segments.is_empty() {

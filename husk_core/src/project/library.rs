@@ -186,6 +186,121 @@ pub fn delete(path: &str) -> Result<(), String> {
     delete_in(&dir, Path::new(path))
 }
 
+/// The most projects the Recent list keeps.
+pub const MAX_RECENT: usize = 8;
+
+const RECENT_FILE: &str = "recent.txt";
+
+/// The text file that lists the projects opened or saved lately, one path to a
+/// line, newest first. It lives beside Husk's own project folder.
+fn recent_file() -> Option<PathBuf> {
+    projects_dir()?.parent().map(|dir| dir.join(RECENT_FILE))
+}
+
+/// Puts `project` at the top of the recent list in `file`. An older line for the
+/// same path goes, and only the newest `MAX_RECENT` stay. A list that cannot be
+/// written is simply not kept.
+pub fn remember_in(file: &Path, project: &str) {
+    if project.trim().is_empty() {
+        return;
+    }
+    let mut lines: Vec<String> = vec![project.to_string()];
+    if let Ok(text) = std::fs::read_to_string(file) {
+        lines.extend(
+            text.lines()
+                .filter(|line| !line.trim().is_empty())
+                .filter(|line| Path::new(line.trim()) != Path::new(project))
+                .map(|line| line.trim().to_string()),
+        );
+    }
+    lines.truncate(MAX_RECENT);
+    if let Some(parent) = file.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    let _ = std::fs::write(file, lines.join("\n"));
+}
+
+/// The recent projects in `file` that still exist, newest first, leaving out the
+/// ones directly inside `managed` (Husk's own folder, whose projects have slots of
+/// their own). A line that is not an existing project file is skipped.
+pub fn recent_in(file: &Path, managed: Option<&Path>) -> Vec<Entry> {
+    let Ok(text) = std::fs::read_to_string(file) else {
+        return Vec::new();
+    };
+    let now = SystemTime::now();
+    let mut entries = Vec::new();
+    for line in text.lines() {
+        let path = Path::new(line.trim());
+        if !is_project_file(path) {
+            continue;
+        }
+        if managed.is_some() && path.parent() == managed {
+            continue;
+        }
+        let Ok(meta) = std::fs::metadata(path) else {
+            continue;
+        };
+        if !meta.is_file() {
+            continue;
+        }
+        let modified = meta.modified().unwrap_or(now);
+        entries.push(Entry {
+            name: path
+                .file_stem()
+                .and_then(|stem| stem.to_str())
+                .unwrap_or("Untitled")
+                .to_string(),
+            path: path.to_string_lossy().to_string(),
+            seconds_ago: now
+                .duration_since(modified)
+                .map(|elapsed| elapsed.as_secs())
+                .unwrap_or(0),
+            bytes: meta.len(),
+        });
+        if entries.len() >= MAX_RECENT {
+            break;
+        }
+    }
+    entries
+}
+
+
+/// Takes `project` off the recent list in `file`. The project's own file is not
+/// touched.
+pub fn forget_in(file: &Path, project: &str) {
+    let Ok(text) = std::fs::read_to_string(file) else {
+        return;
+    };
+    let kept: Vec<&str> = text
+        .lines()
+        .filter(|line| !line.trim().is_empty())
+        .filter(|line| Path::new(line.trim()) != Path::new(project))
+        .collect();
+    let _ = std::fs::write(file, kept.join("\n"));
+}
+
+/// Takes a project off the Recent list.
+pub fn forget(project: &str) {
+    if let Some(file) = recent_file() {
+        forget_in(&file, project);
+    }
+}
+
+/// Notes a project that was just opened or saved, for the Recent list.
+pub fn remember(project: &str) {
+    if let Some(file) = recent_file() {
+        remember_in(&file, project);
+    }
+}
+
+/// The recent projects outside Husk's own folder, newest first.
+pub fn recent() -> Vec<Entry> {
+    match recent_file() {
+        Some(file) => recent_in(&file, projects_dir().as_deref()),
+        None => Vec::new(),
+    }
+}
+
 /// Whether `path` is a project file directly inside Husk's own folder.
 pub fn is_managed(path: &str) -> bool {
     match (projects_dir(), Path::new(path).parent()) {
@@ -255,6 +370,80 @@ mod tests {
         assert!(!thumbnail_path(&inside).exists());
         std::fs::remove_dir_all(&dir).ok();
         std::fs::remove_dir_all(&other).ok();
+    }
+
+    #[test]
+    fn the_recent_list_puts_the_newest_first_keeps_each_project_once_and_skips_what_is_gone() {
+        let managed = temp_dir("recent_managed");
+        let elsewhere = temp_dir("recent_elsewhere");
+        let list = managed.join("recent.txt");
+        let a = touch(&elsewhere, "a.husk", 30);
+        let b = touch(&elsewhere, "b.husk", 20);
+        let c = touch(&elsewhere, "c.husk", 10);
+        let inside = touch(&managed, "m.husk", 5);
+        let notes = touch(&elsewhere, "notes.txt", 5);
+        let text = |path: &Path| path.to_string_lossy().to_string();
+        // a is remembered twice, so it ends up on top of c and b.
+        for project in [&a, &b, &c, &a, &inside, &notes] {
+            remember_in(&list, &text(project));
+        }
+        remember_in(&list, &text(&elsewhere.join("gone.husk")));
+
+        // Husk's own folder has its slots, a text file is not a project, and a
+        // file that is gone is skipped.
+        let names: Vec<String> = recent_in(&list, Some(&managed))
+            .into_iter()
+            .map(|entry| entry.name)
+            .collect();
+        assert_eq!(names, vec!["a", "c", "b"]);
+
+        // Only the newest MAX_RECENT lines are kept.
+        for number in 0..MAX_RECENT + 3 {
+            let project = touch(&elsewhere, &format!("p{number}.husk"), 1);
+            remember_in(&list, &text(&project));
+        }
+        assert_eq!(
+            std::fs::read_to_string(&list).unwrap().lines().count(),
+            MAX_RECENT
+        );
+        let recent = recent_in(&list, Some(&managed));
+        assert_eq!(recent.len(), MAX_RECENT);
+        assert_eq!(recent[0].name, format!("p{}", MAX_RECENT + 2));
+        std::fs::remove_dir_all(&managed).ok();
+        std::fs::remove_dir_all(&elsewhere).ok();
+    }
+
+    #[test]
+    fn a_forgotten_project_leaves_the_recent_list_but_its_file_stays() {
+        let managed = temp_dir("forget_managed");
+        let elsewhere = temp_dir("forget_elsewhere");
+        let list = managed.join("recent.txt");
+        let a = touch(&elsewhere, "a.husk", 10);
+        let b = touch(&elsewhere, "b.husk", 20);
+        for project in [&a, &b] {
+            remember_in(&list, &project.to_string_lossy());
+        }
+        forget_in(&list, &a.to_string_lossy());
+        let names: Vec<String> = recent_in(&list, Some(&managed))
+            .into_iter()
+            .map(|entry| entry.name)
+            .collect();
+        assert_eq!(names, vec!["b"]);
+        assert!(a.exists());
+        // Forgetting from a list that is not there does nothing.
+        forget_in(&managed.join("nothing.txt"), "x");
+        std::fs::remove_dir_all(&managed).ok();
+        std::fs::remove_dir_all(&elsewhere).ok();
+    }
+
+    #[test]
+    fn a_missing_recent_list_gives_nothing_and_a_blank_path_is_not_remembered() {
+        let dir = temp_dir("recent_none");
+        let list = dir.join("recent.txt");
+        assert!(recent_in(&list, None).is_empty());
+        remember_in(&list, "   ");
+        assert!(!list.exists());
+        std::fs::remove_dir_all(&dir).ok();
     }
 
     #[test]

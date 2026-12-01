@@ -1022,6 +1022,42 @@ pub fn set_parent(&mut self, child: usize, parent: Option<usize>) -> bool {
         }
     }
 
+
+/// Adds the twist joints of both forearms (see `rig::humanoid::add_forearm_twist`)
+/// to the object at `index`, which must have a human body. False, changing
+    /// nothing, for an unknown object, a locked object, a body without lower arms
+    /// and hands, or one that already has them. It saves no undo step.
+    pub fn add_forearm_twist(&mut self, index: usize) -> bool {
+        match self.objects.get_mut(index) {
+            Some(object) if !object.locked => {
+                let added = crate::rig::humanoid::add_forearm_twist(&mut object.skeleton);
+                if added {
+                    object.pose.ensure_covers(&object.skeleton);
+                }
+                added
+            }
+            _ => false,
+        }
+    }
+
+
+/// Adds the fingers of both hands (see `rig::humanoid::add_fingers`) to the
+/// object at `index`, which must have a human body. False, changing nothing, for
+    /// an unknown object, a locked object, a body without arms and hands, or one
+    /// that already has fingers. It saves no undo step.
+    pub fn add_fingers(&mut self, index: usize) -> bool {
+        match self.objects.get_mut(index) {
+            Some(object) if !object.locked => {
+                let added = crate::rig::humanoid::add_fingers(&mut object.skeleton);
+                if added {
+                    object.pose.ensure_covers(&object.skeleton);
+                }
+                added
+            }
+            _ => false,
+        }
+    }
+
     /// Locks every object except the active one, which is unlocked: the
     /// "work on this one only" switch.
     pub fn lock_all_except_active(&mut self) {
@@ -1689,6 +1725,34 @@ pub fn add_active_face_details() -> bool {
     };
     let index = scene.active_object;
     scene.change_with_undo(|scene| scene.add_face_details(index))
+}
+
+
+/// Adds the forearm twist joints to the active object as one undo step (see
+/// `Scene::add_forearm_twist` for what is refused). False, changing nothing, when
+/// they cannot be added.
+pub fn add_active_forearm_twist() -> bool {
+    let mut guard = PROJECT.lock().unwrap();
+    let scene_index = guard.active_scene;
+    let Some(scene) = guard.scenes.get_mut(scene_index) else {
+        return false;
+    };
+    let index = scene.active_object;
+    scene.change_with_undo(|scene| scene.add_forearm_twist(index))
+}
+
+
+/// Adds the fingers to the active object as one undo step (see
+/// `Scene::add_fingers` for what is refused). False, changing nothing, when they
+/// cannot be added.
+pub fn add_active_fingers() -> bool {
+    let mut guard = PROJECT.lock().unwrap();
+    let scene_index = guard.active_scene;
+    let Some(scene) = guard.scenes.get_mut(scene_index) else {
+        return false;
+    };
+    let index = scene.active_object;
+    scene.change_with_undo(|scene| scene.add_fingers(index))
 }
 
 /// Whether the active object is a rig.
@@ -2453,6 +2517,44 @@ let mut scene = Scene::default();
         // down into its place.
         assert!(scene.remove_object(2));
         assert_eq!(scene.first_camera(), Some(2));
+    }
+
+    #[test]
+    fn the_fingers_go_on_a_body_once_and_undo_takes_them_off() {
+        let mut scene = scene_with(2, 0);
+        // There is no body yet.
+        assert!(!scene.add_fingers(0));
+        assert!(scene.change_with_undo(|scene| scene.add_humanoid(0, 1.0)));
+        assert!(scene.change_with_undo(|scene| scene.add_fingers(0)));
+        assert_eq!(scene.objects[0].skeleton.bones.len(), 52);
+        assert_eq!(scene.objects[0].pose.rotations.len(), 52);
+        // They are added only once, and a second try leaves no undo step.
+        assert!(!scene.change_with_undo(|scene| scene.add_fingers(0)));
+        // A locked object and an unknown object get nothing.
+        assert!(scene.set_locked(1, true));
+        assert!(!scene.add_fingers(1));
+        assert!(!scene.add_fingers(9));
+        assert!(scene.undo());
+        assert_eq!(scene.objects[0].skeleton.bones.len(), 22);
+    }
+
+    #[test]
+    fn the_forearm_twist_goes_on_a_body_once_and_undo_takes_it_off() {
+        let mut scene = scene_with(2, 0);
+        // There is no body yet.
+        assert!(!scene.add_forearm_twist(0));
+        assert!(scene.change_with_undo(|scene| scene.add_humanoid(0, 1.0)));
+        assert!(scene.change_with_undo(|scene| scene.add_forearm_twist(0)));
+        assert_eq!(scene.objects[0].skeleton.bones.len(), 26);
+        assert_eq!(scene.objects[0].pose.rotations.len(), 26);
+        // It is added only once, and a second try leaves no undo step.
+        assert!(!scene.change_with_undo(|scene| scene.add_forearm_twist(0)));
+        // A locked object and an unknown object get nothing.
+        assert!(scene.set_locked(1, true));
+        assert!(!scene.add_forearm_twist(1));
+        assert!(!scene.add_forearm_twist(9));
+        assert!(scene.undo());
+        assert_eq!(scene.objects[0].skeleton.bones.len(), 22);
     }
 
     #[test]

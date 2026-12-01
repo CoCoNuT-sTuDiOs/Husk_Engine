@@ -111,6 +111,49 @@ bool addFittedFace({
 /// that jaw and eyes, one that has these joints already, or a locked object.
 bool addFaceDetails() => RustLib.instance.api.crateApiSimpleAddFaceDetails();
 
+/// Adds the twist joints of both forearms (two on each, a third and two thirds of
+/// the way from the elbow to the wrist) to the active object, which must have the
+/// human body. They carry the hand's twist along the forearm. One undo step. Skin
+/// weights are not computed: use compute_weights afterwards, which spreads the
+/// forearm's weight along them. False, changing nothing, for an object without
+/// that body, one that has them already, or a locked object.
+bool addForearmTwist() => RustLib.instance.api.crateApiSimpleAddForearmTwist();
+
+/// How far bone `bone_index` is rolled in the current pose: its turn about its
+/// own axis (the way it lies from its parent), in degrees from -180 to 180. 0 for
+/// a root, a bone that does not exist, or a bone that is not rolled.
+double boneRoll({required BigInt boneIndex}) =>
+    RustLib.instance.api.crateApiSimpleBoneRoll(boneIndex: boneIndex);
+
+/// Where the roll dial of bone `bone_index` goes: the place of the joint and the
+/// direction of its bone (the way it lies from its parent), both in the scene
+/// and in the current pose. The dial is a ring around that place, at a right angle
+/// to that direction (see `gizmo_ring` and `ring_drag_angle`). None for a root or
+/// a bone that does not exist.
+((double, double, double), (double, double, double))? boneRollDial({
+  required BigInt boneIndex,
+}) => RustLib.instance.api.crateApiSimpleBoneRollDial(boneIndex: boneIndex);
+
+/// Rolls one bone: turns it about its own axis (the way it lies from its parent)
+/// to an absolute angle in degrees (a swing it has is kept: only its twist is
+/// set), and uploads the skinning.
+/// A joint that follows it with a twist rule turns by its share. False when the
+/// bone does not exist or is a root with no axis.
+bool rollBone({required BigInt boneIndex, required double angleDegrees}) =>
+    RustLib.instance.api.crateApiSimpleRollBone(
+      boneIndex: boneIndex,
+      angleDegrees: angleDegrees,
+    );
+
+/// Adds the fingers of both hands (15 joints each: the thumb's three and the
+/// three of each of the other four fingers) to the active object, which must have
+/// the human body. They are sized by the forearm and follow its direction, and the
+/// right hand mirrors the left across the body's middle. One undo step. Skin
+/// weights are not computed: use compute_weights afterwards. False, changing
+/// nothing, for an object without that body, one that has fingers already, or a
+/// locked object.
+bool addFingers() => RustLib.instance.api.crateApiSimpleAddFingers();
+
 /// Returns the number of bones placed so far in the current skeleton.
 BigInt boneCount() => RustLib.instance.api.crateApiSimpleBoneCount();
 
@@ -691,6 +734,20 @@ String? homeNewProjectPath() =>
 /// (true, message) or (false, reason).
 (bool, String) homeDeleteProject({required String path}) =>
     RustLib.instance.api.crateApiSimpleHomeDeleteProject(path: path);
+
+/// The projects opened or saved lately from outside Husk's own folder (those in
+/// it have slots of their own), newest first, for the Recent files list on the
+/// Home screen. They come without pictures.
+List<ProjectCard> homeRecentProjects() =>
+    RustLib.instance.api.crateApiSimpleHomeRecentProjects();
+
+/// Takes a project off the Recent files list. The project's file is not touched.
+void homeForgetProject({required String path}) =>
+    RustLib.instance.api.crateApiSimpleHomeForgetProject(path: path);
+
+/// Notes a project that was just opened or saved, for the Recent files list.
+void homeRememberProject({required String path}) =>
+    RustLib.instance.api.crateApiSimpleHomeRememberProject(path: path);
 
 /// Whether the scene has changes that are not in a saved project file.
 bool hasUnsavedChanges() =>

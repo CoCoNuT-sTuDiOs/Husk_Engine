@@ -196,6 +196,119 @@ pub fn add_face_details() -> bool {
     crate::scene::add_active_face_details()
 }
 
+/// Adds the twist joints of both forearms (two on each, a third and two thirds of
+/// the way from the elbow to the wrist) to the active object, which must have the
+/// human body. They carry the hand's twist along the forearm. One undo step. Skin
+/// weights are not computed: use compute_weights afterwards, which spreads the
+/// forearm's weight along them. False, changing nothing, for an object without
+/// that body, one that has them already, or a locked object.
+#[flutter_rust_bridge::frb(sync)]
+pub fn add_forearm_twist() -> bool {
+    crate::scene::add_active_forearm_twist()
+}
+
+
+/// How far bone `bone_index` is rolled in the current pose: its turn about its
+/// own axis (the way it lies from its parent), in degrees from -180 to 180. 0 for
+/// a root, a bone that does not exist, or a bone that is not rolled.
+#[flutter_rust_bridge::frb(sync)]
+pub fn bone_roll(bone_index: usize) -> f32 {
+    let active = crate::scene::active_object();
+    let Some(bone) = active.skeleton.bones.get(bone_index) else {
+        return 0.0;
+    };
+    let axis = bone.local_position.normalize_or_zero();
+    if axis == glam::Vec3::ZERO {
+        return 0.0;
+    }
+    let rotation = active
+        .pose
+        .rotations
+        .get(bone_index)
+        .copied()
+        .unwrap_or(glam::Quat::IDENTITY);
+    crate::rig::twist::twist_angle(rotation, axis).to_degrees()
+}
+
+/// Where the roll dial of bone `bone_index` goes: the place of the joint and the
+/// direction of its bone (the way it lies from its parent), both in the scene
+/// and in the current pose. The dial is a ring around that place, at a right angle
+/// to that direction (see `gizmo_ring` and `ring_drag_angle`). None for a root or
+/// a bone that does not exist.
+#[flutter_rust_bridge::frb(sync)]
+pub fn bone_roll_dial(bone_index: usize) -> Option<((f32, f32, f32), (f32, f32, f32))> {
+    // The object's placement is taken before the scene is locked for the pose.
+    let model = crate::scene::active_transform().1.to_matrix();
+    let (here, along) = {
+        let mut active = crate::scene::active_object();
+        let crate::scene::Object { skeleton, pose, .. } = &mut *active;
+        let parent = skeleton.bones.get(bone_index)?.parent?;
+        pose.ensure_covers(&skeleton);
+        let positions = pose.posed_joint_positions(&skeleton);
+        let here = *positions.get(bone_index)?;
+        let along = here - *positions.get(parent)?;
+        (here, along)
+    };
+    let axis = model.transform_vector3(along).normalize_or_zero();
+    if axis == glam::Vec3::ZERO {
+        return None;
+    }
+    let origin = model.transform_point3(here);
+    Some(((origin.x, origin.y, origin.z), (axis.x, axis.y, axis.z)))
+}
+
+/// Rolls one bone: turns it about its own axis (the way it lies from its parent)
+/// to an absolute angle in degrees (a swing it has is kept: only its twist is
+/// set), and uploads the skinning.
+/// A joint that follows it with a twist rule turns by its share. False when the
+/// bone does not exist or is a root with no axis.
+#[flutter_rust_bridge::frb(sync)]
+pub fn roll_bone(bone_index: usize, angle_degrees: f32) -> bool {
+    // A drag of the slider is one undo step, as with the other posing tools.
+    crate::scene::push_undo(Some("pose"));
+    let skin_matrices = {
+        let mut active = crate::scene::active_object();
+        let crate::scene::Object { skeleton, pose, .. } = &mut *active;
+        if bone_index >= skeleton.bones.len() {
+            return false;
+        }
+        let axis = skeleton.bones[bone_index].local_position.normalize_or_zero();
+        if axis == glam::Vec3::ZERO {
+            return false;
+        }
+        pose.ensure_covers(&skeleton);
+        if !pose.set_rotation(
+            bone_index,
+            crate::rig::twist::with_roll(
+                pose.rotations
+                    .get(bone_index)
+                    .copied()
+                    .unwrap_or(glam::Quat::IDENTITY),
+                axis,
+                angle_degrees.to_radians(),
+            ),
+        ) {
+            return false;
+        }
+        pose.skinning_matrices(&skeleton)
+    };
+    crate::platform::ffi::with_active_renderer(|renderer| renderer.set_bone_matrices(&skin_matrices));
+    true
+}
+
+
+/// Adds the fingers of both hands (15 joints each: the thumb's three and the
+/// three of each of the other four fingers) to the active object, which must have
+/// the human body. They are sized by the forearm and follow its direction, and the
+/// right hand mirrors the left across the body's middle. One undo step. Skin
+/// weights are not computed: use compute_weights afterwards. False, changing
+/// nothing, for an object without that body, one that has fingers already, or a
+/// locked object.
+#[flutter_rust_bridge::frb(sync)]
+pub fn add_fingers() -> bool {
+    crate::scene::add_active_fingers()
+}
+
 /// Returns the number of bones placed so far in the current skeleton.
 #[flutter_rust_bridge::frb(sync)]
 pub fn bone_count() -> usize {
@@ -1767,6 +1880,37 @@ pub fn home_delete_project(path: String) -> (bool, String) {
         Ok(()) => (true, String::from("Project deleted")),
         Err(reason) => (false, reason),
     }
+}
+
+/// The projects opened or saved lately from outside Husk's own folder (those in
+/// it have slots of their own), newest first, for the Recent files list on the
+/// Home screen. They come without pictures.
+#[flutter_rust_bridge::frb(sync)]
+pub fn home_recent_projects() -> Vec<ProjectCard> {
+    crate::project::library::recent()
+        .into_iter()
+        .map(|entry| ProjectCard {
+            name: entry.name,
+            path: entry.path,
+            seconds_ago: entry.seconds_ago,
+            bytes: entry.bytes,
+            thumb_width: 0,
+            thumb_height: 0,
+            thumb_rgba: Vec::new(),
+        })
+        .collect()
+}
+
+/// Takes a project off the Recent files list. The project's file is not touched.
+#[flutter_rust_bridge::frb(sync)]
+pub fn home_forget_project(path: String) {
+    crate::project::library::forget(&path);
+}
+
+/// Notes a project that was just opened or saved, for the Recent files list.
+#[flutter_rust_bridge::frb(sync)]
+pub fn home_remember_project(path: String) {
+    crate::project::library::remember(&path);
 }
 
 /// Whether the scene has changes that are not in a saved project file.

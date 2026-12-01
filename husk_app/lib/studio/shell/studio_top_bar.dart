@@ -114,7 +114,17 @@ class StudioTopBar extends StatelessWidget {
                         ),
                         MenuItemButton(
                           onPressed: () => actions.addFaceDetails(context),
-                          child: const Text('Add face details (lips, brows, lids)'),
+
+                        child: const Text('Add face details (lips, brows, lids)'),
+                        ),
+                        MenuItemButton(
+                          onPressed: () => actions.addTwist(context),
+
+                        child: const Text('Add forearm twist'),
+                        ),
+                        MenuItemButton(
+                          onPressed: () => actions.addFingers(context),
+                          child: const Text('Add fingers'),
                         ),
                         MenuItemButton(
                           onPressed: () => actions.fitFace(context),

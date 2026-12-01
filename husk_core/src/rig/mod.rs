@@ -17,6 +17,10 @@ pub struct Bone {
     /// ("hips", "leftUpperArm"), or None for a bone with no such role. It is
     /// text so that templates and add-ons can name roles of their own.
     pub role: Option<String>,
+    /// A rule that makes this joint turn by a share of the twist of another joint
+    /// (see `rig::twist`), or None for a joint that is posed on its own.
+    pub twist: Option<twist::Twist>,
+
 }
 
 impl Bone {
@@ -46,6 +50,7 @@ impl Skeleton {
             local_rotation: glam::Quat::IDENTITY,
             local_scale: glam::Vec3::ONE,
             role: None,
+            twist: None,
         });
         self.bones.len() - 1
     }
@@ -71,3 +76,4 @@ pub mod skinning;
 pub mod bone_edit;
 pub mod voxel;
 pub mod humanoid;
+pub mod twist;

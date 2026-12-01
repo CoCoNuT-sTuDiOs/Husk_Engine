@@ -260,7 +260,18 @@ void duplicate(BuildContext context) =>
     showMessage(context, message);
   }
 
-/// Edit > Add face details: adds the lips, brows, lids, cheeks and nose to a
+
+
+/// Edit > Add fingers: adds the fingers of both hands to the human body.
+  void addFingers(BuildContext context) =>
+      showMessage(context, studio.addFingers());
+
+  /// Edit > Add forearm twist: adds the twist joints of both forearms to the
+  /// human body.
+  void addTwist(BuildContext context) =>
+      showMessage(context, studio.addTwist());
+
+  /// Edit > Add face details: adds the lips, brows, lids, cheeks and nose to a
   /// face that has the jaw and eyes.
   void addFaceDetails(BuildContext context) =>
       showMessage(context, studio.addFaceDetails());

@@ -63,6 +63,10 @@ class PropertiesPanel extends StatelessWidget {
               child: _PosingSection(actions: actions),
             ),
             CollapsibleSection(
+              title: 'Roll (twist)',
+              child: _RollSection(studio: studio),
+            ),
+            CollapsibleSection(
               title: 'Output',
             child: _OutputSection(studio: studio),
             ),
@@ -961,6 +965,66 @@ class _PosingSection extends StatelessWidget {
         ElevatedButton(
           onPressed: actions.resetPose,
           child: const Text('Reset pose'),
+        ),
+      ],
+    );
+  }
+}
+
+
+/// Turns the selected joint about its own bone (the way it lies from its parent),
+/// in Pose Mode. For the hand this is the twist of the wrist: the twist joints of
+/// the forearm follow it, and the skin twists along the forearm once the weights
+/// are computed.
+class _RollSection extends StatelessWidget {
+  const _RollSection({required this.studio});
+
+  final StudioController studio;
+
+  @override
+  Widget build(BuildContext context) {
+    final bone = studio.selectedBone;
+    if (studio.mode != 'pose') {
+      return const Text(
+        'Roll works in Pose Mode: pick a joint, then turn it about its own bone.',
+        style: HuskText.readout,
+      );
+    }
+    if (bone == null) {
+      return const Text('Click a joint dot first.', style: HuskText.readout);
+    }
+    final roll = studio.boneRoll(bone);
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Row(
+          children: [
+            const SizedBox(
+              width: 74,
+              child: Text('Roll', style: HuskText.readout),
+            ),
+            Expanded(
+              child: Slider(
+                value: roll.clamp(-180.0, 180.0),
+                min: -180,
+                max: 180,
+                onChanged: (value) => studio.rollBone(bone, value),
+              ),
+            ),
+            SizedBox(
+              width: 44,
+              child: Text(
+                '${roll.round()}°',
+                textAlign: TextAlign.right,
+                style: HuskText.readout,
+              ),
+            ),
+          ],
+        ),
+        const SizedBox(height: 6),
+        ElevatedButton(
+          onPressed: roll == 0 ? null : () => studio.rollBone(bone, 0),
+          child: const Text('Reset roll'),
         ),
       ],
     );

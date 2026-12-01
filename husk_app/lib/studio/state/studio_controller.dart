@@ -500,6 +500,8 @@ String? placeBoneAt(double x, double y) {
     if (!rust.addDefaultHumanoid(scale: scale)) {
       return 'Could not add the human skeleton';
     }
+// The two twist joints of each forearm carry the hand's twist along it.
+    rust.addForearmTwist();
     // The face (the jaw and both eyes) goes on the body too.
     if (!rust.addFaceBasic()) {
       return 'The body was added, but the face could not be added';
@@ -571,6 +573,7 @@ String? placeBoneAt(double x, double y) {
     }
     setTool(StudioTool.select);
     notifyListeners();
+    rust.addForearmTwist();
     rust.addFaceBasic();
     notifyListeners();
     return 'Human skeleton fitted, with the jaw and eyes. Drag any joint to adjust it, then compute the weights';
@@ -639,6 +642,27 @@ String? placeBoneAt(double x, double y) {
     setTool(StudioTool.select);
     notifyListeners();
     return 'Face fitted: a head joint, the jaw and both eyes. Drag any joint to adjust it, then compute the weights';
+  }
+
+
+/// Adds the fingers of both hands (30 joints) to the active object's human body.
+  /// Returns a message.
+  String addFingers() {
+    if (!rust.addFingers()) {
+      return 'Fingers need a human body that has none yet: use Add > Human rig or Fit human first';
+    }
+    notifyListeners();
+    return 'Fingers added to both hands. Compute the weights again to use them';
+  }
+
+  /// Adds the twist joints of both forearms to the active object's human body.
+  /// Returns a message.
+  String addTwist() {
+    if (!rust.addForearmTwist()) {
+      return 'The twist joints need a human body that has none yet: use Add > Human rig or Fit human first';
+    }
+    notifyListeners();
+    return 'Twist joints added to both forearms. Compute the weights again to use them';
   }
 
   /// Adds the face (the jaw and both eyes) to the active object's human body.
@@ -964,7 +988,9 @@ void _afterHistoryStep() {
   /// Saves the whole scene to [path] and remembers it as the project's file.
   /// Returns a message.
   String saveProject(String path) {
-    final (saved, message) = rust.saveScene(path: path);
+final (saved, message) = rust.saveScene(path: path);
+    // The Home screen's Recent files list remembers it, wherever it was saved.
+    if (saved) rust.homeRememberProject(path: path);
     if (saved) {
       _projectPath = path;
       notifyListeners();
@@ -974,7 +1000,15 @@ void _afterHistoryStep() {
 
   /// Opens the project file at [path], replacing the whole scene. Returns a
   /// message.
-  String openProject(String path) {
+String openProject(String path) {
+    final message = _openProject(path);
+    // The Home screen's Recent files list remembers it, wherever it is.
+    if (_projectPath == path) rust.homeRememberProject(path: path);
+    return message;
+  }
+
+  /// Opens the project file at [path] (see [openProject]).
+  String _openProject(String path) {
     final (opened, message) = rust.loadScene(path: path);
     if (!opened) return message;
     _projectPath = path;
@@ -1185,6 +1219,56 @@ void cancelGrab() {
     notifyListeners();
     if (name.isNotEmpty && given != name) return 'The bone is called $given';
     return null;
+  }
+
+
+
+  /// The roll dial of the selected joint: the place of its ring and the way the
+  /// joint's bone lies (the ring's axis), both in the scene. It exists in Pose
+  /// Mode with the Select tool, for a selected joint that has a parent, and is
+  /// otherwise null.
+  ((double, double, double), (double, double, double))? get rollDial {
+    if (mode != 'pose' || tool != StudioTool.select) return null;
+    final bone = _selectedBone;
+    if (bone == null) return null;
+    return rust.boneRollDial(boneIndex: bone);
+  }
+
+  /// The points of the roll dial's ring, in render pixels, about [radius] render
+  /// pixels in radius (see [rollDial]), or null when there is no dial or its
+  /// place is behind the camera.
+  List<(double, double)>? rollDialRing(double radius) {
+    final dial = rollDial;
+    if (dial == null) return null;
+    return rust.gizmoRing(
+      origin: dial.$1,
+      axis: dial.$2,
+      pixels: radius,
+      segments: 72,
+    );
+  }
+
+  /// The angle (in radians) of render pixel ([x], [y]) around the roll dial, or
+  /// null when there is no dial or its ring is seen edge-on.
+  double? rollDialAngle(double x, double y) {
+    final dial = rollDial;
+    if (dial == null) return null;
+    return rust.ringDragAngle(origin: dial.$1, axis: dial.$2, x: x, y: y);
+  }
+
+  /// How far joint [bone] is rolled in the pose: its turn about its own bone, in
+  /// degrees from -180 to 180.
+  double boneRoll(BigInt bone) => rust.boneRoll(boneIndex: bone);
+
+  /// Turns joint [bone] about its own bone (the way it lies from its parent) to
+  /// [degrees]. A swing it has is kept: only its twist is set. A joint that
+  /// follows it with a twist rule, like the forearm's twist joints for the hand,
+  /// turns by its share.
+  void rollBone(BigInt bone, double degrees) {
+    if (rust.rollBone(boneIndex: bone, angleDegrees: degrees)) {
+      rust.refreshModels();
+      notifyListeners();
+    }
   }
 
   void resetPose() {

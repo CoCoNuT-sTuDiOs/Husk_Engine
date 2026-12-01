@@ -13,6 +13,7 @@ import 'package:husk_app/studio/editors/viewport/first_time_hint.dart';
 import 'package:husk_app/studio/editors/viewport/gizmo_overlay.dart';
 import 'package:husk_app/studio/editors/viewport/weight_brush_bar.dart';
 import 'package:husk_app/studio/editors/viewport/maximized_bar.dart';
+import 'package:husk_app/studio/editors/viewport/roll_dial_overlay.dart';
 import 'package:husk_app/studio/editors/viewport/skeleton_overlay.dart';
 import 'package:husk_app/studio/editors/viewport/viewport_tool_strip.dart';
 import 'package:husk_app/studio/state/studio_actions.dart';
@@ -83,6 +84,19 @@ int? _gizmoAxis;
   Offset _scaleOrigin = Offset.zero;
   double _scaleRatio = 1;
 
+// The roll dial of the selected joint (Pose Mode): whether a drag is turning
+  // it, the joint, the angle the cursor was at last (radians), the turn so far
+  // (radians) and the roll the joint had when the drag began (degrees).
+  bool _dialDrag = false;
+  BigInt? _dialBone;
+  double _dialPrevious = 0;
+  double _dialTotal = 0;
+  double _dialStartRoll = 0;
+
+  // How the dial is lit: 0 not at all, 1 with the cursor on its ring, 2 while it
+  // is being turned.
+  final ValueNotifier<int> _dialLit = ValueNotifier<int>(0);
+
   // The arrow to light up: the one under the cursor, or the one dragged.
   final ValueNotifier<int?> _gizmoHighlight = ValueNotifier<int?>(null);
 
@@ -105,6 +119,7 @@ int? _gizmoAxis;
     _resizeTimer?.cancel();
     _overlayTick.dispose();
     _gizmoHighlight.dispose();
+    _dialLit.dispose();
     _brushCursor.dispose();
     super.dispose();
   }
@@ -241,6 +256,13 @@ int? _gizmoAxis;
   }
 
 void _handleTap(TapUpDetails details, double scale) {
+    // A tap on the roll dial's ring does nothing: it must not let go of the
+    // joint. A tap on a joint dot still picks that joint.
+    if (_studio.mode == 'pose' &&
+        _viewport.jointAt(details.localPosition, scale) == null &&
+        _onDial(details.localPosition, scale)) {
+      return;
+    }
     if (_studio.grabbing) {
       _studio.confirmGrab();
       return;
@@ -304,6 +326,9 @@ void _handlePanStart(DragStartDetails details, double scale) {
         final joint = _studio.mode == 'pose'
             ? _viewport.jointAt(details.localPosition, scale)
             : null;
+            // The roll dial: a drag that starts on its ring (and not on a joint dot)
+        // turns the joint. Any other drag poses or orbits as before.
+        if (joint == null) _beginDialDrag(details.localPosition, scale);
       _draggedJoint = joint;
         // Edit Mode moves the joint itself, in the rest pose, instead.
         if (_studio.mode == 'edit') {
@@ -334,6 +359,10 @@ void _handlePanStart(DragStartDetails details, double scale) {
     final x = details.localPosition.dx / scale;
     final y = details.localPosition.dy / scale;
     if (_painting) return;
+    if (_dialDrag) {
+      _updateDialDrag(x, y);
+      return;
+    }
     if (_studio.grabbing) {
       _studio.grabTo(x, y);
       return;
@@ -545,14 +574,85 @@ void _handlePanStart(DragStartDetails details, double scale) {
 void _endDrag() {
     _surfaceDrag = false;
     _editedJoint = null;
+    _dialDrag = false;
+    _dialBone = null;
+    _dialLit.value = 0;
     if (_studio.grabbing) _studio.confirmGrab();
     _draggedJoint = null;
     _gizmoAxis = null;
     _gizmoHighlight.value = null;
   }
 
+
+/// Whether the pointer is on the ring of the roll dial: within [kRollDialGrab]
+  /// panel pixels of it.
+  bool _onDial(Offset pointer, double scale) {
+    final ring = _studio.rollDialRing(kRollDialRadius / scale);
+    if (ring == null || ring.length < 2) return false;
+    var nearest = double.infinity;
+    for (var i = 0; i + 1 < ring.length; i++) {
+      final a = Offset(ring[i].$1 * scale, ring[i].$2 * scale);
+      final b = Offset(ring[i + 1].$1 * scale, ring[i + 1].$2 * scale);
+      nearest = math.min(nearest, _distanceToSegment(pointer, a, b));
+    }
+    return nearest <= kRollDialGrab;
+  }
+
+  /// How far [point] is from the segment between [a] and [b].
+  double _distanceToSegment(Offset point, Offset a, Offset b) {
+    final along = b - a;
+    final lengthSquared = along.dx * along.dx + along.dy * along.dy;
+    if (lengthSquared < 1e-9) return (point - a).distance;
+    final from = point - a;
+    final t = ((from.dx * along.dx + from.dy * along.dy) / lengthSquared)
+        .clamp(0.0, 1.0)
+        .toDouble();
+    return (point - (a + along * t)).distance;
+  }
+
+  /// Starts turning the roll dial if the pointer is on its ring and the ring can
+  /// be read (seen edge-on it cannot). Any other drag goes on as before.
+  void _beginDialDrag(Offset pointer, double scale) {
+    if (!_onDial(pointer, scale)) return;
+    final bone = _studio.selectedBone;
+    final angle = _studio.rollDialAngle(pointer.dx / scale, pointer.dy / scale);
+    if (bone == null || angle == null) return;
+    _dialDrag = true;
+    _dialBone = bone;
+    _dialPrevious = angle;
+    _dialTotal = 0;
+    _dialStartRoll = _studio.boneRoll(bone);
+    _dialLit.value = 2;
+  }
+
+  /// Rolls the joint by how far the cursor has gone around the dial since the
+  /// drag began.
+  void _updateDialDrag(double x, double y) {
+    final bone = _dialBone;
+    final angle = _studio.rollDialAngle(x, y);
+    // A ring seen edge-on has no angle: hold the roll until it can be read again.
+    if (bone == null || angle == null) return;
+    // Adding up the small steps lets the turn go past half a circle.
+    var step = angle - _dialPrevious;
+    while (step > math.pi) {
+      step -= 2 * math.pi;
+    }
+    while (step < -math.pi) {
+      step += 2 * math.pi;
+    }
+    _dialTotal += step;
+    _dialPrevious = angle;
+    var degrees = _dialStartRoll + _dialTotal * 180 / math.pi;
+    // Held between -180 and 180, as the Roll slider shows it.
+    degrees = ((degrees + 180) % 360 + 360) % 360 - 180;
+    _studio.rollBone(bone, degrees);
+  }
+
   /// Lights up the gizmo arrow under the cursor while nothing is dragged.
-  void _updateHover(Offset pointer, double scale) {
+void _updateHover(Offset pointer, double scale) {
+    // The roll dial lights up while the cursor is on its ring.
+    final dialLit = _onDial(pointer, scale) ? 1 : 0;
+    if (_dialLit.value != dialLit) _dialLit.value = dialLit;
     if (_gizmoAxis != null) return;
     final position = _studio.activeTransform.position;
     switch (_studio.tool) {
@@ -630,6 +730,20 @@ void _endDrag() {
               fit: StackFit.expand,
               children: [
                 Texture(textureId: textureId),
+                IgnorePointer(
+                  child: CustomPaint(
+                    painter: RollDialPainter(
+                      studio: _studio,
+                      renderWidth: _renderSize.width,
+                      lit: _dialLit,
+                      repaint: Listenable.merge([
+                        _overlayTick,
+                        _studio,
+                        _dialLit,
+                      ]),
+                    ),
+                  ),
+                ),
                 IgnorePointer(
                   child: CustomPaint(
                     painter: BrushCursorPainter(
