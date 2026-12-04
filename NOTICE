@@ -67,6 +67,22 @@ HUMANOID_BASE, FACE_BASIC and FACE_FULL: the joint positions come from the human
     named in its comment, in Husk's axes.
 
 
+husk_core/src/rig/limits.rs
+  RotationLimit::clamp: from rotlimit_evaluate (constraint.cc).
+  clamp_angle and wrap_rad_angle: from the functions of the same names
+    (constraint.cc). The settings follow bRotLimitConstraint
+    (DNA_constraint_types.h). Copyright 2001-2002 NaN Holding BV,
+    GPL-2.0-or-later.
+
+
+husk_core/src/scene/mod.rs
+  Scene::bind_to_rig: from parent_set_with_depsgraph (object_relations.cc) and
+    add_verts_to_dgroups (armature_skinning.cc): the part is parented to the
+    rig, then weighted by the rig's bones with the vertices and the bones in the
+    same space.
+  Scene::skin_matrices_for: from the space change of get_armature_deform_params
+    and armature_vert_task_with_mixer (armature_deform.cc).
+
 THIRD-PARTY LIBRARIES
 
 Husk is built with these libraries, each under its own licence (see each

@@ -75,6 +75,11 @@ pub fn effective_rotation(skeleton: &Skeleton, rotations: &[Quat], index: usize)
         return own;
     }
     let followed = rotations.get(source).copied().unwrap_or(Quat::IDENTITY);
+    // The followed joint is drawn inside its own limit, so its twist is read from there.
+    let followed = match &skeleton.bones[source].limit {
+        Some(limit) => limit.clamp(followed),
+        None => followed,
+    };
     Quat::from_axis_angle(axis, rule.share * twist_angle(followed, axis))
 }
 
@@ -299,6 +304,21 @@ mod tests {
         rotations[1] = z(40.0) * x(60.0);
         assert!((turned(&rotations, 2) - 20.0).abs() < 1e-3);
         assert!((turned(&rotations, 3) - 40.0).abs() < 1e-3);
+    }
+
+    #[test]
+    fn a_twist_joint_follows_the_twist_of_the_followed_joint_inside_its_limit() {
+        let mut skeleton = forearm();
+        skeleton.bones[1].limit = Some(crate::rig::limits::RotationLimit {
+            x: Some((-0.5, 0.5)),
+            ..crate::rig::limits::RotationLimit::default()
+        });
+        let mut rotations = vec![Quat::IDENTITY; 4];
+        // The hand is turned a quarter turn, but may only twist 0.5 radians, so the
+        // joint a third of the way along takes a third of that.
+        rotations[1] = x(90.0);
+        let twist = twist_angle(effective_rotation(&skeleton, &rotations, 2), Vec3::X);
+        assert!((twist - 0.5 / 3.0).abs() < 1e-4, "{twist}");
     }
 
     #[test]

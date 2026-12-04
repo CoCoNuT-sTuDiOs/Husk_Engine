@@ -213,6 +213,27 @@ Future<void> load(BuildContext context) async {
     showMessage(context, studio.importModel(file.path));
   }
 
+  /// File > Export GLB: asks where to save, then writes the whole scene as one
+  /// .glb file (see `StudioController.exportModel`).
+  Future<void> exportModel(BuildContext context) async {
+    var name = studio.projectName;
+    if (name.toLowerCase().endsWith('.husk')) {
+      name = name.substring(0, name.length - 5);
+    }
+    if (name == 'Untitled project') name = 'husk_scene';
+    final location = await getSaveLocation(
+      acceptedTypeGroups: const [
+        XTypeGroup(label: 'glTF binary', extensions: ['glb']),
+      ],
+      suggestedName: '$name.glb',
+    );
+    if (location == null) return;
+    if (!context.mounted) return;
+    var path = location.path;
+    if (!path.toLowerCase().endsWith('.glb')) path = '$path.glb';
+    showMessage(context, studio.exportModel(path));
+  }
+
   // Edit
 void undo(BuildContext context) {
     final message = studio.undoEdit();
@@ -304,8 +325,16 @@ void deleteObject(BuildContext context) {
   void deleteObjectAt(BuildContext context, int index) =>
       showMessage(context, studio.removeObject(index));
 void setBoneParent(BuildContext context, int child, int parent, int bone) =>
-      showMessage(context, studio.setBoneParent(child, parent, bone));
+    showMessage(context, studio.setBoneParent(child, parent, bone));
 
+  /// Outliner > Bind to rig: parents the mesh at [child] to the rig at [rig] and
+  /// weights it from the rig's bones (Blender's Ctrl+P > With Automatic Weights).
+  void bindToRig(BuildContext context, int child, int rig) =>
+      showMessage(context, studio.bindToRig(child, rig));
+
+  /// Outliner > Unbind from rig.
+  void unbindSkin(BuildContext context, int child) =>
+      showMessage(context, studio.unbindSkin(child));
   void setParent(BuildContext context, int child, int? parent) =>
       showMessage(context, studio.setParent(child, parent));
 

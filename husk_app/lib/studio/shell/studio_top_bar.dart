@@ -72,7 +72,10 @@ class StudioTopBar extends StatelessWidget {
                         MenuItemButton(
                           onPressed: () => actions.importModel(context),
                           child: const Text('Import GLB...'),
-
+                        ),
+                        MenuItemButton(
+                          onPressed: () => actions.exportModel(context),
+                          child: const Text('Export GLB...'),
                         ),
                       ],
                       child: const Text('File'),
@@ -337,9 +340,9 @@ class StudioTopBar extends StatelessWidget {
             ),
           ),
           const SizedBox(width: 16),
-          // Disabled until Section 7 (export) exists.
+          // Exports the whole scene as one .glb file.
           FilledButton.icon(
-            onPressed: null,
+            onPressed: () => actions.exportModel(context),
             icon: PhosphorIcon(PhosphorIconsRegular.export, size: 18),
             label: const Text('Export'),
           ),

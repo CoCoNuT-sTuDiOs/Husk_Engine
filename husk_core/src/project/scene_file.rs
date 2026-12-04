@@ -74,6 +74,13 @@ struct TwistData {
 }
 
 #[derive(Serialize, Deserialize)]
+struct LimitData {
+    x: Option<[f32; 2]>,
+    y: Option<[f32; 2]>,
+    z: Option<[f32; 2]>,
+}
+
+#[derive(Serialize, Deserialize)]
 struct BoneData {
     name: String,
     parent: Option<usize>,
@@ -82,6 +89,8 @@ struct BoneData {
     role: Option<String>,
     #[serde(default)]
     twist: Option<TwistData>,
+    #[serde(default)]
+    limit: Option<LimitData>,
     rotation: [f32; 4],
     scale: [f32; 3],
 }
@@ -121,6 +130,9 @@ struct ObjectData {
     parent: Option<ParentData>,
     #[serde(default)]
     preserve_volume: bool,
+    /// The id of the rig the part's skin follows, if it is bound to one.
+    #[serde(default)]
+    skin: Option<u64>,
     #[serde(default)]
     bones: Vec<BoneData>,
     #[serde(default)]
@@ -171,8 +183,29 @@ struct SceneData {
     output: Option<OutputData>,
 }
 
+/// A saved rotation limit. An axis whose numbers are not numbers is dropped (it
+/// then turns freely), and a limit with no axis left is no limit.
+fn limit_from_saved(saved: Option<&LimitData>) -> Option<crate::rig::limits::RotationLimit> {
+    let saved = saved?;
+    let axis = |range: Option<[f32; 2]>| {
+        range
+            .filter(|range| range[0].is_finite() && range[1].is_finite())
+            .map(|range| (range[0], range[1]))
+    };
+    let limit = crate::rig::limits::RotationLimit {
+        x: axis(saved.x),
+        y: axis(saved.y),
+        z: axis(saved.z),
+    };
+    if limit.is_empty() {
+        None
+    } else {
+        Some(limit)
+    }
+}
+
 fn property_name(property: Property) -> &'static str {
-    match property {
+match property {
         Property::Position => "position",
         Property::Rotation => "rotation",
         Property::Scale => "scale",
@@ -372,7 +405,8 @@ fn object_data(
             metalness: object.material.metalness,
         },
          locked: object.locked,
-        preserve_volume: object.preserve_volume,
+         preserve_volume: object.preserve_volume,
+        skin: object.skin,
         parent: object.parent.map(|link| ParentData {
             parent_id: link.parent_id,
             inverse: link.inverse.to_cols_array(),
@@ -388,6 +422,11 @@ fn object_data(
                 position: bone.local_position.to_array(),
                 rotation: bone.local_rotation.to_array(),
                 scale: bone.local_scale.to_array(),
+                limit: bone.limit.map(|limit| LimitData {
+                    x: limit.x.map(|(low, high)| [low, high]),
+                    y: limit.y.map(|(low, high)| [low, high]),
+                    z: limit.z.map(|(low, high)| [low, high]),
+                }),
                 twist: bone.twist.as_ref().map(|rule| TwistData {
                     source_role: rule.source_role.clone(),
                     share: rule.share,
@@ -688,6 +727,7 @@ fn object_from_data(
             local_position: glam::Vec3::from_array(bone.position),
             local_rotation: bone_rotation,
             local_scale: glam::Vec3::from_array(bone.scale),
+            limit: limit_from_saved(bone.limit.as_ref()),
             twist: bone.twist.as_ref().map(|rule| crate::rig::twist::Twist {
                 source_role: rule.source_role.clone(),
                 share: if rule.share.is_finite() { rule.share } else { 0.0 },
@@ -720,7 +760,14 @@ fn object_from_data(
                     "{label} has skin weights for a different number of vertices than its mesh"
                 ));
             }
-            Some(read_weights(blob, reference, bone_count, &label)?)
+            // A part bound to a rig is weighted to the rig's bones. Those are checked
+            // once every object is read (see `scene_from_data`).
+            let allowed = if entry.skin.is_some() {
+                STATIC_INFLUENCE_INDEX as usize
+            } else {
+                bone_count
+            };
+            Some(read_weights(blob, reference, allowed, &label)?)
         }
         None => None,
     };
@@ -814,6 +861,7 @@ fn object_from_data(
         parent,
         locked: entry.locked,
         preserve_volume: entry.preserve_volume,
+        skin: entry.skin,
         mesh,
         ..Object::default()
     })
@@ -885,8 +933,51 @@ fn scene_from_data(data: SceneData, blob: &[u8]) -> Result<Scene, String> {
         }
     }
 
+// A part bound to a rig names a rig of this project, has no bones of its own,
+    // and is weighted only to that rig's bones.
+    for (index, object) in objects.iter().enumerate() {
+        let Some(rig_id) = object.skin else {
+            continue;
+        };
+        let Some(rig) = parent_of(&objects, rig_id) else {
+            return Err(format!(
+                "Object {index} ('{}') is bound to a rig that is not in the project",
+                object.name
+            ));
+        };
+        if objects[rig].kind != ObjectKind::Rig {
+            return Err(format!(
+                "Object {index} ('{}') is bound to something that is not a rig",
+                object.name
+            ));
+        }
+        if !object.skeleton.bones.is_empty() {
+            return Err(format!(
+                "Object {index} ('{}') is bound to a rig and has bones of its own",
+                object.name
+            ));
+        }
+        let rig_bones = objects[rig].skeleton.bones.len();
+        if let Some(weights) = &object.weights {
+            for (vertex, entry) in weights.iter().enumerate() {
+                for slot in 0..4 {
+                    let joint = entry.joint_indices[slot];
+                    if entry.weights[slot] > 0.0
+                        && joint != STATIC_INFLUENCE_INDEX
+                        && (joint as usize) >= rig_bones
+                    {
+                        return Err(format!(
+                            "Object {index} ('{}'): vertex {vertex} is weighted to bone {joint}, but its rig only has {rig_bones} bones",
+                            object.name
+                        ));
+                    }
+                }
+            }
+        }
+    }
+
     let output = match &data.output {
-        Some(saved) => output::Output {
+    Some(saved) => output::Output {
             width: saved.width,
             height: saved.height,
             fps: saved.fps,
@@ -1106,8 +1197,100 @@ mod tests {
     }
 
     #[test]
+    fn a_rotation_limit_is_saved_and_opens_the_same() {
+        let path = temp_path("limit");
+        let mut scene = sample_scene();
+        scene.objects[1].skeleton.bones[1].limit = Some(crate::rig::limits::RotationLimit {
+            x: Some((0.0, 2.6)),
+            y: None,
+            z: Some((-0.5, 0.5)),
+        });
+        write_scene(&path, &scene).unwrap();
+        let loaded = read_scene(&path).unwrap();
+        std::fs::remove_file(&path).ok();
+
+        let bones = &loaded.objects[1].skeleton.bones;
+        assert_eq!(bones[0].limit, None);
+        assert_eq!(
+            bones[1].limit,
+            Some(crate::rig::limits::RotationLimit {
+                x: Some((0.0, 2.6)),
+                y: None,
+                z: Some((-0.5, 0.5)),
+            })
+        );
+    }
+
+     /// Object 0 is a rig with two bones; object 1 is a part bound to it, weighted
+    /// to the rig's bones.
+    fn bound_scene() -> Scene {
+        let mut scene = Scene::default();
+        let mut rig = Object::default();
+        rig.kind = ObjectKind::Rig;
+        rig.name = String::from("Rig");
+        rig.skeleton.add_bone("root", None, Vec3::ZERO);
+        rig.skeleton.add_bone("arm", Some(0), Vec3::new(1.0, 0.0, 0.0));
+        let rig_index = scene.push_object(rig);
+        let mut part = Object::default();
+        part.name = String::from("Part");
+        part.mesh = Some(Arc::new(triangle()));
+        part.weights = Some(vec![
+            VertexWeights {
+                joint_indices: [1, 0, STATIC_INFLUENCE_INDEX, STATIC_INFLUENCE_INDEX],
+                weights: [0.75, 0.25, 0.0, 0.0],
+            };
+            3
+        ]);
+        part.skin = Some(scene.objects[rig_index].id);
+        scene.push_object(part);
+        scene
+    }
+
+    #[test]
+    fn a_part_bound_to_a_rig_is_saved_and_opens_the_same() {
+        let path = temp_path("bound");
+        write_scene(&path, &bound_scene()).unwrap();
+        let loaded = read_scene(&path).unwrap();
+        std::fs::remove_file(&path).ok();
+
+        assert_eq!(loaded.objects[1].skin, Some(loaded.objects[0].id));
+        assert_eq!(loaded.objects[0].skin, None);
+        let weights = loaded.objects[1]
+            .weights
+            .as_ref()
+            .expect("the weights come back");
+        assert_eq!(weights[0].joint_indices[0], 1);
+        assert!((weights[0].weights[0] - 0.75).abs() < 1e-6);
+    }
+
+    #[test]
+    fn a_binding_that_does_not_make_sense_is_refused_when_a_project_is_opened() {
+        let path = temp_path("bound_bad");
+
+        // Weighted to a bone the rig does not have.
+        let mut scene = bound_scene();
+        scene.objects[1].weights.as_mut().unwrap()[0].joint_indices[0] = 5;
+        write_scene(&path, &scene).unwrap();
+        assert!(read_scene(&path).is_err());
+
+        // Bound to something that is not in the project.
+        let mut scene = bound_scene();
+        scene.objects[1].skin = Some(999);
+        write_scene(&path, &scene).unwrap();
+        assert!(read_scene(&path).is_err());
+
+        // Bound to something that is not a rig.
+        let mut scene = bound_scene();
+        scene.objects[0].kind = ObjectKind::Mesh;
+        write_scene(&path, &scene).unwrap();
+        assert!(read_scene(&path).is_err());
+
+        std::fs::remove_file(&path).ok();
+    }
+
+    #[test]
     fn files_that_are_not_scenes_or_are_damaged_are_refused() {
-        assert!(read_scene("no/such/file.husk").is_err());
+    assert!(read_scene("no/such/file.husk").is_err());
 
         let path = temp_path("refused");
         std::fs::write(&path, "not a project").unwrap();

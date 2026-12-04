@@ -149,6 +149,7 @@ pub fn rigged_mesh_from_gltf(
             local_scale: scale,
             role: None,
             twist: None,
+            limit: None,
         });
     }
 

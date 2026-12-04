@@ -132,6 +132,7 @@ pub fn load_gltf_rig(path: &str, max_triangles: usize) -> Result<RiggedModel, St
             local_scale: scale,
             role: None,
             twist: None,
+            limit: None,
         });
         inverse_bind_matrices.push(file_inverse_binds[slot]);
     }

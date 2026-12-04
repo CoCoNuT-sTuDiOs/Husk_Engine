@@ -861,6 +861,37 @@ String? placeBoneAt(double x, double y) {
     return 'Attached to bone $bone';
   }
 
+/// For each object, in list order, what it is: 'mesh', 'rig', 'camera' or
+  /// 'light'. The Rust core owns it; this only reads it.
+  List<String> get objectKinds => rust.objectKinds();
+
+  /// For each object, in list order, the index of the rig it is bound to (its
+  /// skin follows that rig's pose), or null.
+  List<int?> get objectSkins =>
+      rust.objectSkins().map((rig) => rig?.toInt()).toList();
+
+  /// Binds the mesh at [child] to the rig at [rig], as Blender's Ctrl+P > With
+  /// Automatic Weights does: the mesh is parented to the rig and weighted from
+  /// its bones. Returns a message.
+  String bindToRig(int child, int rig) {
+    final (bound, message) = rust.bindObjectToRig(
+      child: BigInt.from(child),
+      rig: BigInt.from(rig),
+    );
+    if (!bound) return message;
+    notifyListeners();
+    return message;
+  }
+
+  /// Unbinds the mesh at [child] from its rig. Returns a message.
+  String unbindSkin(int child) {
+    if (!rust.unbindObjectSkin(child: BigInt.from(child))) {
+      return 'That object is not bound to a rig, or it is locked';
+    }
+    notifyListeners();
+    return 'Unbound: its weights are gone. It stays parented to the rig until freed';
+  }
+
   /// Makes the object at [index] the active one.
   void selectObject(int index) {
     if (!rust.selectObject(index: BigInt.from(index))) return;
@@ -1038,7 +1069,15 @@ String openProject(String path) {
     return 'Recovered your unsaved work. Save it with Ctrl+S.';
   }
 
-  void discardRecovery() => rust.discardRecovery();
+void discardRecovery() => rust.discardRecovery();
+
+  /// Exports the whole scene to [path] as one binary glTF file (.glb): meshes
+  /// with their colour and finish, rigs and skins, cameras, lights, and the
+  /// animation baked at the scene's frame rate. Returns a message.
+  String exportModel(String path) {
+    final (_, message) = rust.exportGlb(path: path);
+    return message;
+  }
 
 /// Whether the scene has changes that are not in a saved project file.
   bool get hasUnsavedChanges => rust.hasUnsavedChanges();
@@ -1254,6 +1293,19 @@ void cancelGrab() {
     final dial = rollDial;
     if (dial == null) return null;
     return rust.ringDragAngle(origin: dial.$1, axis: dial.$2, x: x, y: y);
+  }
+
+/// How far joint [bone] may turn on each of its own axes, in degrees (see
+  /// [rust.BoneLimit]). An axis that is null turns freely.
+  rust.BoneLimit boneLimit(BigInt bone) => rust.boneLimit(boneIndex: bone);
+
+  /// Sets the rotation limit of joint [bone]. The pose is drawn inside it at once,
+  /// and a limit with no limited axis frees the joint.
+  void setBoneLimit(BigInt bone, rust.BoneLimit limit) {
+    if (rust.setBoneLimit(boneIndex: bone, limit: limit)) {
+      rust.refreshModels();
+      notifyListeners();
+    }
   }
 
   /// How far joint [bone] is rolled in the pose: its turn about its own bone, in

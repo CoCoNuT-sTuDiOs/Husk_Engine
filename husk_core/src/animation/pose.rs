@@ -45,6 +45,11 @@ impl Pose {
                         // A joint with a twist rule turns by its share of the twist of the
             // joint it follows (see rig::twist); any other has its own rotation.
             let offset = crate::rig::twist::effective_rotation(skeleton, &self.rotations, i);
+            // A joint with a rotation limit is held inside it (see rig::limits).
+            let offset = match &bone.limit {
+                Some(limit) => limit.clamp(offset),
+                None => offset,
+            };
             world[i] = match bone.parent {
                 Some(parent_index) => {
                     let bind_local = glam::Mat4::from_scale_rotation_translation(
@@ -119,7 +124,11 @@ impl Pose {
         let (_, frame, _) =
             (grandparent_world * parent.local_matrix()).to_scale_rotation_translation();
         self.rotations[parent_index] =
-            (frame.inverse() * swing * frame * self.rotations[parent_index]).normalize();
+            Self::limited(
+                skeleton,
+                parent_index,
+                (frame.inverse() * swing * frame * self.rotations[parent_index]).normalize(),
+            );
         true
     }
 
@@ -142,7 +151,11 @@ impl Pose {
         };
         let (_, frame, _) = (parent_world * joint.local_matrix()).to_scale_rotation_translation();
         self.rotations[joint_index] =
-            (frame.inverse() * swing * frame * self.rotations[joint_index]).normalize();
+        Self::limited(
+            skeleton,
+            joint_index,
+            (frame.inverse() * swing * frame * self.rotations[joint_index]).normalize(),
+        );
     }
 
     /// Two-bone IK: moves `end_index` to `target` (a model-space point) by
@@ -221,6 +234,20 @@ impl Pose {
         );
         self.swing_joint(skeleton, &posed_world, mid_index, swing_mid);
         true
+    }
+
+
+    /// `rotation` held inside the rotation limit of bone `bone_index` (see
+    /// `rig::limits`), or as it is when the bone has no limit or does not exist.
+    fn limited(skeleton: &Skeleton, bone_index: usize, rotation: glam::Quat) -> glam::Quat {
+        match skeleton
+            .bones
+            .get(bone_index)
+            .and_then(|bone| bone.limit.as_ref())
+        {
+            Some(limit) => limit.clamp(rotation),
+            None => rotation,
+        }
     }
 
     /// Skinning matrices (posed * rest.inverse()) for the whole skeleton,

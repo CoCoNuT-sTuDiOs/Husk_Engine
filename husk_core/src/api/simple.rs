@@ -277,18 +277,23 @@ pub fn roll_bone(bone_index: usize, angle_degrees: f32) -> bool {
             return false;
         }
         pose.ensure_covers(&skeleton);
-        if !pose.set_rotation(
-            bone_index,
-            crate::rig::twist::with_roll(
-                pose.rotations
-                    .get(bone_index)
-                    .copied()
-                    .unwrap_or(glam::Quat::IDENTITY),
-                axis,
-                angle_degrees.to_radians(),
-            ),
-        ) {
-            return false;
+         let rolled = crate::rig::twist::with_roll(
+            pose.rotations
+                .get(bone_index)
+                .copied()
+                .unwrap_or(glam::Quat::IDENTITY),
+            axis,
+            angle_degrees.to_radians(),
+        );
+        // A joint with a rotation limit stores the rotation inside it, so the
+        // slider reads back what is drawn.
+        let rolled = match &skeleton.bones[bone_index].limit {
+            Some(limit) => limit.clamp(rolled),
+            None => rolled,
+        };
+        if !pose.set_rotation(bone_index, rolled) {
+
+        return false;
         }
         pose.skinning_matrices(&skeleton)
     };
@@ -296,6 +301,84 @@ pub fn roll_bone(bone_index: usize, angle_degrees: f32) -> bool {
     true
 }
 
+
+/// How far a joint may turn on each axis of its pose rotation, in degrees:
+/// `Some((min, max))` for an axis that is limited, None for one that turns freely.
+/// The axes are the joint's own, turned X first, then Y, then Z (see `rig::limits`).
+pub struct BoneLimit {
+    pub x: Option<(f32, f32)>,
+    pub y: Option<(f32, f32)>,
+    pub z: Option<(f32, f32)>,
+}
+
+/// The rotation limit of bone `bone_index` of the active object, in degrees. A
+/// bone with no limit, or one that does not exist, has no limited axis.
+#[flutter_rust_bridge::frb(sync)]
+pub fn bone_limit(bone_index: usize) -> BoneLimit {
+    let active = crate::scene::active_object();
+    let limit = active
+        .skeleton
+        .bones
+        .get(bone_index)
+        .and_then(|bone| bone.limit)
+        .unwrap_or_default();
+    let degrees = |axis: Option<(f32, f32)>| {
+        axis.map(|(low, high)| {
+            (
+                (low.to_degrees() * 100.0).round() / 100.0,
+                (high.to_degrees() * 100.0).round() / 100.0,
+            )
+        })
+    };
+    BoneLimit {
+        x: degrees(limit.x),
+        y: degrees(limit.y),
+        z: degrees(limit.z),
+    }
+}
+
+/// Sets how far bone `bone_index` of the active object may turn, as one undo step
+/// (typing or scrubbing in quick succession is one step). Each number is held
+/// between -180 and 180 degrees and `max` is held at or above `min`. A limit with
+/// no limited axis frees the bone. The pose keeps its rotations: the limit holds
+/// them when the pose is drawn, so the skin follows at once. False, changing
+/// nothing, for an unknown bone, a locked object or a number that is not a number.
+#[flutter_rust_bridge::frb(sync)]
+pub fn set_bone_limit(bone_index: usize, limit: BoneLimit) -> bool {
+    let axes = [limit.x, limit.y, limit.z];
+    if !axes
+        .iter()
+        .flatten()
+        .all(|(low, high)| low.is_finite() && high.is_finite())
+    {
+        return false;
+    }
+    let held = |axis: Option<(f32, f32)>| {
+        axis.map(|(low, high)| {
+            let low = low.clamp(-180.0, 180.0);
+            let high = high.clamp(-180.0, 180.0).max(low);
+            (low.to_radians(), high.to_radians())
+        })
+    };
+    let wanted = crate::rig::limits::RotationLimit {
+        x: held(limit.x),
+        y: held(limit.y),
+        z: held(limit.z),
+    };
+    let wanted = if wanted.is_empty() { None } else { Some(wanted) };
+    // The scene is changed first, and its lock is let go before the pose is read.
+    if !crate::scene::set_active_bone_limit(bone_index, wanted) {
+        return false;
+    }
+    let skin_matrices = {
+        let mut active = crate::scene::active_object();
+        let crate::scene::Object { skeleton, pose, .. } = &mut *active;
+        pose.ensure_covers(&skeleton);
+        pose.skinning_matrices(&skeleton)
+    };
+    crate::platform::ffi::with_active_renderer(|renderer| renderer.set_bone_matrices(&skin_matrices));
+    true
+}
 
 /// Adds the fingers of both hands (15 joints each: the thumb's three and the
 /// three of each of the other four fingers) to the active object, which must have
@@ -1641,6 +1724,52 @@ pub fn object_bone_parents() -> Vec<Option<usize>> {
     crate::scene::object_bone_parents()
 }
 
+/// Binds the mesh at `child` to the rig at `rig`, as Blender's Ctrl+P > Armature
+/// Deform > With Automatic Weights does: the mesh is parented to the rig and stays
+/// where it is, and its skin weights are computed from the rig's bones. From then
+/// on the rig's pose moves the mesh. One undo step. Returns (true, summary) or
+/// (false, why not).
+#[flutter_rust_bridge::frb(sync)]
+pub fn bind_object_to_rig(child: usize, rig: usize) -> (bool, String) {
+    match crate::scene::bind_object_to_rig(child, rig) {
+        Ok(()) => {
+            rebuild_renderer_from_scene();
+            (
+                true,
+                String::from("Bound to the rig: its weights are computed from the rig's bones"),
+            )
+        }
+        Err(reason) => (false, reason),
+    }
+}
+
+/// Unbinds the mesh at `child` from its rig: its skin weights go, and it is no
+/// longer moved by the rig's pose. It stays parented to the rig until freed. One
+/// undo step. False, changing nothing, for a mesh that is not bound or is locked.
+#[flutter_rust_bridge::frb(sync)]
+pub fn unbind_object_skin(child: usize) -> bool {
+    if !crate::scene::unbind_object_skin(child) {
+        return false;
+    }
+    rebuild_renderer_from_scene();
+    true
+}
+
+/// For each object, in list order, the index of the rig it is bound to (None for
+/// an object that is not bound).
+#[flutter_rust_bridge::frb(sync)]
+pub fn object_skins() -> Vec<Option<usize>> {
+    crate::scene::object_skins()
+}
+
+/// For each object, in list order, what it is: "mesh", "rig", "camera" or "light".
+#[flutter_rust_bridge::frb(sync)]
+pub fn object_kinds() -> Vec<String> {
+    crate::scene::object_kinds()
+        .into_iter()
+        .map(|kind| kind.to_string())
+        .collect()
+}
 /// Brings every drawn placement up to date with the scene. Call after
 /// anything that changes a pose, so parts that follow bones follow it.
 #[flutter_rust_bridge::frb(sync)]
@@ -2002,6 +2131,19 @@ pub fn save_scene(path: String) -> (bool, String) {
     }
 }
 
+/// Exports the whole scene to `path` as one binary glTF file (.glb): meshes with
+/// their colour, roughness and metalness, rigs and skins, cameras, lights, and the
+/// animation of bones and of placement baked at the scene's frame rate. Returns
+/// (true, summary) or (false, reason).
+#[flutter_rust_bridge::frb(sync)]
+pub fn export_glb(path: String) -> (bool, String) {
+    match crate::scene::with_scene(|scene| crate::scene::export::write_glb(&path, scene)) {
+        Some(Ok(summary)) => (true, summary),
+        Some(Err(reason)) => (false, reason),
+        None => (false, String::from("There is no scene to export")),
+    }
+}
+
 /// Opens a Husk project file, replacing the whole scene, and looks at it.
 /// Returns (true, summary) or (false, reason); on false nothing changed.
 #[flutter_rust_bridge::frb(sync)]
@@ -2085,9 +2227,14 @@ pub fn redo_edit() -> bool {
 /// after anything that moves an object that may have children.
 fn push_scene_models() {
     let models = crate::scene::world_matrices();
+    let bound = crate::scene::bound_skinning();
     crate::platform::ffi::with_active_renderer_mut(|renderer| {
+// Parts bound to a rig take that rig's pose (see `Scene::skin_matrices_for`).
+        for (index, matrices) in &bound {
+            renderer.set_object_bone_matrices(*index, matrices);
+        }
         for (index, model) in models.iter().enumerate() {
-            renderer.set_object_model(index, *model);
+        renderer.set_object_model(index, *model);
         }
     });
 }

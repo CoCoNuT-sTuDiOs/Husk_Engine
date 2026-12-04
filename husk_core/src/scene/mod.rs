@@ -6,6 +6,7 @@ pub mod world;
 pub mod light;
 pub mod mode;
 pub mod weight_stroke;
+pub mod export;
 use crate::animation::channels::{Channels, Interpolation, Property, Value};
 use crate::rig::Skeleton;
 use crate::rig::skinning::VertexWeights;
@@ -68,8 +69,12 @@ pub struct Object {
     /// instead of matrices (Blender's Preserve Volume): a bent limb keeps its
     /// thickness instead of pinching at the joint. Off by default, as in Blender.
     pub preserve_volume: bool,
+    /// The id of the rig this part's skin follows (see `Scene::bind_to_rig`), or
+    /// None for a part that is not bound to one. The part's `weights` then point
+    /// at that rig's bones, and the rig's pose moves its skin.
+    pub skin: Option<u64>,
     /// The object's geometry, shared with the renderer, which keeps its own
-        /// handle to draw from. The scene's handle keeps the mesh alive after the
+    /// handle to draw from. The scene's handle keeps the mesh alive after the
     /// renderer lets go of it, which is what undoing a delete needs. None for
     /// an object with no geometry, and until a mesh is shared.
     pub mesh: Option<std::sync::Arc<crate::geometry::mesh::MeshData>>,
@@ -397,15 +402,21 @@ impl Scene {
     /// What the renderer needs to draw every object again from scratch, in
     /// list order.
     pub fn draw_states(&mut self) -> Vec<DrawState> {
+        let bound: Vec<Option<Vec<glam::Mat4>>> = (0..self.objects.len())
+            .map(|index| self.skin_matrices_for(index))
+            .collect();
         let models: Vec<glam::Mat4> = (0..self.objects.len())
             .map(|index| self.world_matrix(index))
             .collect();
         self.objects
             .iter_mut()
             .zip(models)
-            .map(|(object, model)| {
-                let skinning = if object.skeleton.bones.is_empty() {
-                    None
+            .zip(bound)
+            .map(|((object, model), bound)| {
+                let skinning = if bound.is_some() {
+                    bound
+                } else if object.skeleton.bones.is_empty() {
+                None
                 } else {
                     object.pose.ensure_covers(&object.skeleton);
                     Some(object.pose.skinning_matrices(&object.skeleton))
@@ -494,6 +505,16 @@ impl Scene {
      // A locked object cannot be deleted.
         if self.objects[index].locked {
             return false;
+        }
+        // Parts skinned to this object lose their rig: their weights pointed at its bones.
+        let skinned_to = self.objects[index].id;
+        if skinned_to != 0 {
+            for other in self.objects.iter_mut() {
+                if other.skin == Some(skinned_to) {
+                    other.skin = None;
+                    other.weights = None;
+                }
+            }
         }
         // The object's children stay where they are and move up to its parent.
         let removed_id = self.objects[index].id;
@@ -587,8 +608,19 @@ impl Scene {
     /// they are. Returns what the renderer needs for each object, in list
     /// order.
 pub fn evaluate_at(&mut self, time: f32) -> Vec<ObjectFrame> {
-        let mut frames = self.evaluate_objects_at(time);
-        // Each object's own placement is relative to its parent, so the
+    let mut frames = self.evaluate_objects_at(time);
+        // A part skinned to a rig that has keys at this moment follows the rig's pose.
+        for index in 0..frames.len() {
+            let rig_is_keyed = self.objects[index]
+                .skin
+                .and_then(|id| self.index_of_id(id))
+                .and_then(|rig| frames.get(rig))
+                .is_some_and(|frame| frame.skinning.is_some());
+            if rig_is_keyed {
+                frames[index].skinning = self.skin_matrices_for(index);
+            }
+        }
+    // Each object's own placement is relative to its parent, so the
         // drawn placement comes from the whole chain.
         for frame in frames.iter_mut() {
             frame.model = self.world_matrix(frame.index);
@@ -791,7 +823,156 @@ pub fn set_parent(&mut self, child: usize, parent: Option<usize>) -> bool {
         }
     }
 
-        /// Deletes bone `bone` of the object at `index` (see `Object::remove_bone`).
+    /// Whether the object at `object` hangs below the object at `ancestor`, at any depth.
+    fn is_below(&self, object: usize, ancestor: usize) -> bool {
+        let mut current = self.parent_of(object);
+        for _ in 0..=self.objects.len() {
+            match current {
+                Some(i) if i == ancestor => return true,
+                Some(i) => current = self.parent_of(i),
+                None => return false,
+            }
+        }
+        false
+    }
+
+    /// The skinning matrices that move the part at `index` with the pose of the
+    /// rig it is bound to, in the part's own space. None for a part that is not
+    /// bound, or whose rig is gone or has no bones.
+    ///
+    /// Ported from Blender's armature deform (armature_deform.cc,
+    /// `get_armature_deform_params` and `armature_vert_task_with_mixer`): a vertex
+    /// goes from the part's space into the rig's space (`target_to_armature`), is
+    /// moved by the rig's bone matrices, and comes back (`armature_to_target`,
+    /// which is the part's world-to-object matrix times the rig's object-to-world
+    /// matrix). Doing the same to every bone matrix gives matrices that work on
+    /// the part's own vertices.
+    pub fn skin_matrices_for(&self, index: usize) -> Option<Vec<glam::Mat4>> {
+        let rig_id = self.objects.get(index)?.skin?;
+        let rig_index = self.index_of_id(rig_id)?;
+        let rig = self.objects.get(rig_index)?;
+        if rig.kind != ObjectKind::Rig || rig.skeleton.bones.is_empty() {
+            return None;
+        }
+        let skinning = rig.pose.skinning_matrices(&rig.skeleton);
+        let armature_to_target = self.world_matrix(index).inverse() * self.world_matrix(rig_index);
+        let target_to_armature = armature_to_target.inverse();
+        let moved: Vec<glam::Mat4> = skinning
+            .iter()
+            .map(|matrix| armature_to_target * *matrix * target_to_armature)
+            .collect();
+        if moved.iter().all(|matrix| matrix.is_finite()) {
+            Some(moved)
+        } else {
+            Some(skinning)
+        }
+    }
+
+    /// Binds the mesh at `child` to the rig at `rig`, as Blender's Ctrl+P >
+    /// Armature Deform > With Automatic Weights does (`parent_set_with_depsgraph`
+    /// in object_relations.cc): the part is parented to the rig, staying where it
+    /// is, its skin is linked to the rig, and its weights are computed from the
+    /// rig's bones with the vertices and the bones in the same space
+    /// (`add_verts_to_dgroups` in armature_skinning.cc, which uses world space).
+    /// Husk weights with its geodesic method where Blender uses heat.
+    ///
+    /// Refused, changing nothing, for an unknown object, a locked part, a part
+    /// that is not a mesh with a shape, a part with bones of its own, a target
+    /// that is not a rig with bones (127 at most), or a rig that hangs below the
+    /// part. Binding a part that is bound already weights it again.
+    pub fn bind_to_rig(&mut self, child: usize, rig: usize) -> Result<(), String> {
+        if child == rig {
+            return Err(String::from("A part cannot be bound to itself"));
+        }
+        let (Some(part), Some(armature)) = (self.objects.get(child), self.objects.get(rig)) else {
+            return Err(String::from("There is no such object"));
+        };
+        if part.locked {
+            return Err(String::from("The object is locked"));
+        }
+        if part.kind != ObjectKind::Mesh {
+            return Err(String::from("Only a mesh can be bound to a rig"));
+        }
+        let Some(mesh) = part.mesh.clone() else {
+            return Err(String::from("The object has no shape to bind"));
+        };
+        if mesh.positions.is_empty() {
+            return Err(String::from("The object has no shape to bind"));
+        }
+        if !part.skeleton.bones.is_empty() {
+            return Err(String::from(
+                "The object has bones of its own: use Edit > Reset skeleton first",
+            ));
+        }
+        if armature.kind != ObjectKind::Rig {
+            return Err(String::from("The target is not a rig: add one with Add > Rig"));
+        }
+        let bone_count = armature.skeleton.bones.len();
+        if bone_count == 0 {
+            return Err(String::from("The rig has no bones yet"));
+        }
+        if bone_count >= 127 {
+            return Err(String::from(
+                "The rig has too many bones for the viewport (127 at most)",
+            ));
+        }
+        if self.is_below(rig, child) {
+            return Err(String::from(
+                "The rig hangs below this object, so it cannot be its parent",
+            ));
+        }
+
+        // The vertices go into the rig's space, where its bones are.
+        let to_rig = self.world_matrix(rig).inverse() * self.world_matrix(child);
+        if !to_rig.is_finite() {
+            return Err(String::from("The object's size makes binding impossible"));
+        }
+        let rest_world = armature.skeleton.world_bind_matrices();
+        let positions: Vec<[f32; 3]> = mesh
+            .positions
+            .iter()
+            .map(|point| to_rig.transform_point3(glam::Vec3::from(*point)).to_array())
+            .collect();
+        let weights = crate::rig::geodesic::compute_geodesic_weights(
+            &armature.skeleton,
+            &rest_world,
+            &positions,
+            &mesh.indices,
+        )
+        .unwrap_or_else(|| {
+            crate::rig::skinning::compute_skin_weights(
+                &armature.skeleton,
+                &rest_world,
+                &positions,
+            )
+        });
+
+        if !self.set_parent(child, Some(rig)) {
+            return Err(String::from("The part cannot be parented to the rig"));
+        }
+        let rig_id = self.objects[rig].id;
+        let part = &mut self.objects[child];
+        part.weights = Some(weights);
+        part.skin = Some(rig_id);
+        Ok(())
+    }
+
+    /// Unbinds the part at `child` from its rig: its skin link and its weights go
+    /// (they point at the rig's bones). Its parent stays, as clearing a parent
+    /// is a separate step. False, changing nothing, for an unknown or locked
+    /// object or one that is not bound.
+    pub fn unbind_skin(&mut self, child: usize) -> bool {
+        match self.objects.get_mut(child) {
+            Some(object) if !object.locked && object.skin.is_some() => {
+                object.skin = None;
+                object.weights = None;
+                true
+            }
+            _ => false,
+        }
+    }
+
+    /// Deletes bone `bone` of the object at `index` (see `Object::remove_bone`).
     /// Objects that follow one of its bones follow the deleted bone's parent
     /// instead, or the object itself when the bone had none. False, changing
     /// nothing, for an unknown object or bone, or a locked object.
@@ -807,6 +988,14 @@ pub fn set_parent(&mut self, child: usize, parent: Option<usize>) -> bool {
             return false;
         };
         if owner_id != 0 {
+            // The weights of parts skinned to this rig are renumbered with its bones.
+            for other in self.objects.iter_mut() {
+                if other.skin == Some(owner_id) {
+                    if let Some(weights) = other.weights.as_mut() {
+                        crate::rig::bone_edit::remap_weights(weights, &removal);
+                    }
+                }
+            }
             for other in self.objects.iter_mut() {
                 if let Some(link) = other.parent.as_mut() {
                     if link.parent_id == owner_id {
@@ -818,6 +1007,28 @@ pub fn set_parent(&mut self, child: usize, parent: Option<usize>) -> bool {
             }
         }
         true
+    }
+
+/// Sets how far bone `bone` of the object at `index` may turn (see `rig::limits`),
+    /// or lets it turn freely with None. The pose keeps the rotations it has: the
+    /// limit holds them when the pose is drawn. False, changing nothing, for an
+    /// unknown object or bone, or a locked object. It saves no undo step.
+    pub fn set_bone_limit(
+        &mut self,
+        index: usize,
+        bone: usize,
+        limit: Option<crate::rig::limits::RotationLimit>,
+    ) -> bool {
+        match self.objects.get_mut(index) {
+            Some(object) if !object.locked => match object.skeleton.bones.get_mut(bone) {
+                Some(joint) => {
+                    joint.limit = limit;
+                    true
+                }
+                None => false,
+            },
+            _ => false,
+        }
     }
 
     /// Moves joint `bone` of the object at `index` to `position`, in that
@@ -1538,6 +1749,82 @@ pub fn set_active_preserve_volume(enabled: bool) -> Option<usize> {
     Some(index)
 }
 
+/// The skinning matrices of every part bound to a rig, as (index, matrices), for
+/// the renderer (see `Scene::skin_matrices_for`).
+pub fn bound_skinning() -> Vec<(usize, Vec<glam::Mat4>)> {
+    let guard = PROJECT.lock().unwrap();
+    match guard.scenes.get(guard.active_scene) {
+        Some(scene) => (0..scene.objects.len())
+            .filter_map(|index| scene.skin_matrices_for(index).map(|matrices| (index, matrices)))
+            .collect(),
+        None => Vec::new(),
+    }
+}
+
+/// Binds the mesh at `child` to the rig at `rig` as one undo step (see
+/// `Scene::bind_to_rig` for what is refused and why).
+pub fn bind_object_to_rig(child: usize, rig: usize) -> Result<(), String> {
+    let mut guard = PROJECT.lock().unwrap();
+    let scene_index = guard.active_scene;
+    let Some(scene) = guard.scenes.get_mut(scene_index) else {
+        return Err(String::from("There is no scene"));
+    };
+    let mut failure: Option<String> = None;
+    scene.change_with_undo(|scene| match scene.bind_to_rig(child, rig) {
+        Ok(()) => true,
+        Err(reason) => {
+            failure = Some(reason);
+            false
+        }
+    });
+    match failure {
+        Some(reason) => Err(reason),
+        None => Ok(()),
+    }
+}
+
+/// Unbinds the part at `child` from its rig as one undo step (see
+/// `Scene::unbind_skin`). False, changing nothing, when it cannot be unbound.
+pub fn unbind_object_skin(child: usize) -> bool {
+    let mut guard = PROJECT.lock().unwrap();
+    let scene_index = guard.active_scene;
+    match guard.scenes.get_mut(scene_index) {
+        Some(scene) => scene.change_with_undo(|scene| scene.unbind_skin(child)),
+        None => false,
+    }
+}
+
+/// For each object, in list order, what it is: "mesh", "rig", "camera" or "light".
+pub fn object_kinds() -> Vec<&'static str> {
+    let guard = PROJECT.lock().unwrap();
+    match guard.scenes.get(guard.active_scene) {
+        Some(scene) => scene
+            .objects
+            .iter()
+            .map(|object| match object.kind {
+                ObjectKind::Mesh => "mesh",
+                ObjectKind::Rig => "rig",
+                ObjectKind::Camera(_) => "camera",
+                ObjectKind::Light(_) => "light",
+            })
+            .collect(),
+        None => Vec::new(),
+    }
+}
+
+/// For each object, in list order, the index of the rig it is bound to, if any.
+pub fn object_skins() -> Vec<Option<usize>> {
+    let guard = PROJECT.lock().unwrap();
+    match guard.scenes.get(guard.active_scene) {
+        Some(scene) => scene
+            .objects
+            .iter()
+            .map(|object| object.skin.and_then(|id| scene.index_of_id(id)))
+            .collect(),
+        None => Vec::new(),
+    }
+}
+
 /// Deletes a bone of the active object as one undo step (see
 /// `Scene::remove_bone`). False, changing nothing, when it cannot be deleted.
 pub fn remove_active_bone(bone: usize) -> bool {
@@ -1550,6 +1837,36 @@ pub fn remove_active_bone(bone: usize) -> bool {
         }
         None => false,
     }
+}
+
+/// Sets how far a bone of the active object may turn (see `Scene::set_bone_limit`),
+/// or frees it with None. Typing or scrubbing numbers in quick succession is one
+/// undo step, and a limit the bone already has saves none. False, changing nothing,
+/// for an unknown bone or a locked object.
+pub fn set_active_bone_limit(
+    bone: usize,
+    limit: Option<crate::rig::limits::RotationLimit>,
+) -> bool {
+    let mut guard = PROJECT.lock().unwrap();
+    let scene_index = guard.active_scene;
+    let Some(scene) = guard.scenes.get_mut(scene_index) else {
+        return false;
+    };
+    let index = scene.active_object;
+    let Some(current) = scene
+        .objects
+        .get(index)
+        .filter(|object| !object.locked)
+        .and_then(|object| object.skeleton.bones.get(bone))
+        .map(|joint| joint.limit)
+    else {
+        return false;
+    };
+    if current == limit {
+        return true;
+    }
+    scene.push_undo(Some("limit"));
+    scene.set_bone_limit(index, bone, limit)
 }
 
 /// Moves a joint of the active object (see `Scene::move_joint`). A drag that
@@ -2974,6 +3291,322 @@ fn a_duplicate_is_a_new_object_beside_the_original_and_keeps_its_parent() {
         assert_eq!(made, vec![2]);
         assert_eq!(scene.objects[0].skeleton.bones.len(), 3);
         assert!(scene.symmetrize_joint(9, 0).is_none());
+    }
+
+    #[test]
+    fn a_rotation_limit_is_set_cleared_and_refused_for_a_locked_object_or_an_unknown_bone() {
+        let mut scene = scene_with_an_arm();
+        let limit = crate::rig::limits::RotationLimit {
+            z: Some((0.0, 1.0)),
+            ..crate::rig::limits::RotationLimit::default()
+        };
+        assert!(scene.set_bone_limit(0, 1, Some(limit)));
+        assert_eq!(scene.objects[0].skeleton.bones[1].limit, Some(limit));
+        assert_eq!(scene.objects[0].skeleton.bones[0].limit, None);
+        assert!(scene.set_bone_limit(0, 1, None));
+        assert_eq!(scene.objects[0].skeleton.bones[1].limit, None);
+        assert!(!scene.set_bone_limit(0, 9, Some(limit)));
+        assert!(!scene.set_bone_limit(9, 0, Some(limit)));
+        assert!(scene.set_locked(0, true));
+        assert!(!scene.set_bone_limit(0, 1, Some(limit)));
+        assert_eq!(scene.objects[0].skeleton.bones[1].limit, None);
+    }
+
+    #[test]
+    fn undo_takes_a_rotation_limit_back_off_and_redo_puts_it_on_again() {
+        let mut scene = scene_with_an_arm();
+        let limit = crate::rig::limits::RotationLimit {
+            x: Some((-0.5, 0.5)),
+            ..crate::rig::limits::RotationLimit::default()
+        };
+        scene.push_undo(Some("limit"));
+        assert!(scene.set_bone_limit(0, 1, Some(limit)));
+        assert!(scene.undo());
+        assert_eq!(scene.objects[0].skeleton.bones[1].limit, None);
+        assert!(scene.redo());
+        assert_eq!(scene.objects[0].skeleton.bones[1].limit, Some(limit));
+    }
+
+
+fn box_mesh(
+        low: glam::Vec3,
+        high: glam::Vec3,
+    ) -> std::sync::Arc<crate::geometry::mesh::MeshData> {
+        let mut mesh = crate::geometry::mesh::MeshData::default();
+        mesh.positions = vec![
+            [low.x, low.y, low.z],
+            [high.x, low.y, low.z],
+            [high.x, high.y, low.z],
+            [low.x, high.y, low.z],
+            [low.x, low.y, high.z],
+            [high.x, low.y, high.z],
+            [high.x, high.y, high.z],
+            [low.x, high.y, high.z],
+        ];
+        mesh.normals = vec![[0.0, 0.0, 1.0]; 8];
+        mesh.indices = vec![
+            0, 1, 2, 0, 2, 3, 4, 5, 6, 4, 6, 7, 0, 1, 5, 0, 5, 4, 3, 2, 6, 3, 6, 7, 0, 3, 7, 0,
+            7, 4, 1, 2, 6, 1, 6, 5,
+        ];
+        std::sync::Arc::new(mesh)
+    }
+
+    /// Object 0 is the empty starting object, object 1 a rig with a two-bone arm
+    /// (a root at the origin and "arm" a unit along +X), and object 2 a thin bar
+    /// along X from 0 to 2. Vertices 1, 2, 5 and 6 of the bar are at x = 2, and
+    /// 0, 3, 4 and 7 at x = 0.
+    fn rig_and_bar() -> Scene {
+        let mut scene = Scene::default();
+        scene.push_object(Object::default());
+        let mut rig = Object {
+            kind: ObjectKind::Rig,
+            name: String::from("Rig"),
+            ..Object::default()
+        };
+        let root = rig.skeleton.add_bone("root", None, glam::Vec3::ZERO);
+        rig.skeleton
+            .add_bone("arm", Some(root), glam::Vec3::new(1.0, 0.0, 0.0));
+        rig.pose = crate::animation::pose::Pose::rest_for(&rig.skeleton);
+        scene.push_object(rig);
+        scene.push_object(Object {
+            name: String::from("Bar"),
+            mesh: Some(box_mesh(
+                glam::Vec3::new(0.0, -0.05, -0.05),
+                glam::Vec3::new(2.0, 0.05, 0.05),
+            )),
+            ..Object::default()
+        });
+        scene.active_object = 2;
+        scene
+    }
+
+    /// Where a vertex of the part at `index` ends up, skinned on the CPU the way
+    /// the GPU does it.
+    fn skinned(scene: &Scene, index: usize, vertex: usize) -> glam::Vec3 {
+        let object = &scene.objects[index];
+        let matrices = scene.skin_matrices_for(index).expect("the part is bound");
+        let rest = glam::Vec3::from(object.mesh.as_ref().unwrap().positions[vertex]);
+        let weights = &object.weights.as_ref().unwrap()[vertex];
+        let mut result = glam::Vec3::ZERO;
+        for slot in 0..4 {
+            let joint = weights.joint_indices[slot] as usize;
+            let moved = match matrices.get(joint) {
+                Some(matrix) => matrix.transform_point3(rest),
+                None => rest,
+            };
+            result += moved * weights.weights[slot];
+        }
+        result
+    }
+
+    fn share_on(weights: &VertexWeights, bone: u32) -> f32 {
+        (0..4)
+            .filter(|&slot| weights.joint_indices[slot] == bone)
+            .map(|slot| weights.weights[slot])
+            .sum()
+    }
+
+    #[test]
+    fn binding_a_part_parents_it_in_place_links_the_skin_and_weights_it_to_the_rigs_bones() {
+        let mut scene = rig_and_bar();
+        let end = glam::Vec3::new(2.0, 0.0, 0.0);
+        let before = scene.world_matrix(2).transform_point3(end);
+        scene.bind_to_rig(2, 1).expect("the bar can be bound");
+        assert_eq!(scene.parent_of(2), Some(1));
+        assert_eq!(scene.objects[2].skin, Some(scene.objects[1].id));
+        let after = scene.world_matrix(2).transform_point3(end);
+        assert!((after - before).length() < 1e-5);
+
+        let weights = scene.objects[2].weights.as_ref().expect("weights were computed");
+        assert_eq!(weights.len(), 8);
+        // The far end follows the arm joint (bone 1), the near end the root (bone 0).
+        for vertex in [1usize, 2, 5, 6] {
+            assert!(share_on(&weights[vertex], 1) > 0.9, "vertex {vertex}");
+        }
+        for vertex in [0usize, 3, 4, 7] {
+            assert!(share_on(&weights[vertex], 0) > 0.9, "vertex {vertex}");
+        }
+    }
+
+    #[test]
+    fn posing_the_rig_moves_the_bound_part_with_it() {
+        let mut scene = rig_and_bar();
+        scene.bind_to_rig(2, 1).unwrap();
+        // At rest the part is where it was made.
+        let far = glam::Vec3::new(2.0, -0.05, -0.05);
+        assert!((skinned(&scene, 2, 1) - far).length() < 1e-4);
+
+        assert!(scene.objects[1]
+            .pose
+            .set_rotation(1, glam::Quat::from_rotation_z(90f32.to_radians())));
+        // The far end swings up around the arm joint at (1, 0, 0).
+        let bent = skinned(&scene, 2, 1);
+        assert!(
+            (bent - glam::Vec3::new(1.05, 1.0, -0.05)).length() < 0.02,
+            "{bent:?}"
+        );
+        // The near end stays with the root.
+        let near = skinned(&scene, 2, 0);
+        assert!((near - glam::Vec3::new(0.0, -0.05, -0.05)).length() < 0.02);
+    }
+
+    #[test]
+    fn a_rig_and_a_part_moved_together_bend_the_same_way() {
+        let mut scene = rig_and_bar();
+        let place = glam::Vec3::new(5.0, 2.0, 0.0);
+        scene.objects[1].transform.translation = place;
+        scene.objects[2].transform.translation = place;
+        scene.bind_to_rig(2, 1).unwrap();
+        // Turning the whole rig afterwards takes the part along, and the bend is
+        // the same in the part's own space.
+        scene.objects[1].transform.rotation = glam::Quat::from_rotation_z(0.7);
+        assert!(scene.objects[1]
+            .pose
+            .set_rotation(1, glam::Quat::from_rotation_z(90f32.to_radians())));
+        let bent = skinned(&scene, 2, 1);
+        assert!(
+            (bent - glam::Vec3::new(1.05, 1.0, -0.05)).length() < 0.02,
+            "{bent:?}"
+        );
+    }
+
+    #[test]
+    fn a_part_that_cannot_be_bound_is_refused_and_nothing_changes() {
+        let unchanged = |scene: &Scene| {
+            assert_eq!(scene.objects[2].skin, None);
+            assert!(scene.objects[2].weights.is_none());
+            assert_eq!(scene.parent_of(2), None);
+        };
+
+        // The target is not a rig.
+        let mut scene = rig_and_bar();
+        scene.objects[1].kind = ObjectKind::Mesh;
+        assert!(scene.bind_to_rig(2, 1).is_err());
+        unchanged(&scene);
+
+        // A rig with no bones yet.
+        let mut scene = rig_and_bar();
+        scene.objects[1].skeleton = Default::default();
+        assert!(scene.bind_to_rig(2, 1).is_err());
+        unchanged(&scene);
+
+        // A part with bones of its own.
+        let mut scene = rig_and_bar();
+        scene.objects[2]
+            .skeleton
+            .add_bone("own", None, glam::Vec3::ZERO);
+        assert!(scene.bind_to_rig(2, 1).is_err());
+        unchanged(&scene);
+
+        // A locked part.
+        let mut scene = rig_and_bar();
+        scene.objects[2].locked = true;
+        assert!(scene.bind_to_rig(2, 1).is_err());
+        unchanged(&scene);
+
+        // A part with no shape, and one that is not a mesh at all.
+        let mut scene = rig_and_bar();
+        scene.objects[2].mesh = None;
+        assert!(scene.bind_to_rig(2, 1).is_err());
+        unchanged(&scene);
+        let mut scene = rig_and_bar();
+        scene.objects[2].kind = ObjectKind::Camera(camera::Camera::default());
+        assert!(scene.bind_to_rig(2, 1).is_err());
+        unchanged(&scene);
+
+        // Itself, and objects that do not exist.
+        let mut scene = rig_and_bar();
+        assert!(scene.bind_to_rig(2, 2).is_err());
+        assert!(scene.bind_to_rig(9, 1).is_err());
+        assert!(scene.bind_to_rig(2, 9).is_err());
+        unchanged(&scene);
+
+        // A rig that hangs below the part would make a loop.
+        assert!(scene.set_parent(1, Some(2)));
+        assert!(scene.bind_to_rig(2, 1).is_err());
+        unchanged(&scene);
+    }
+
+    #[test]
+    fn unbinding_drops_the_skin_and_the_weights_and_keeps_the_parent() {
+        let mut scene = rig_and_bar();
+        scene.bind_to_rig(2, 1).unwrap();
+        assert!(scene.unbind_skin(2));
+        assert_eq!(scene.objects[2].skin, None);
+        assert!(scene.objects[2].weights.is_none());
+        assert_eq!(scene.parent_of(2), Some(1));
+        // Nothing left to unbind.
+        assert!(!scene.unbind_skin(2));
+
+        // A locked part keeps its skin.
+        scene.bind_to_rig(2, 1).unwrap();
+        scene.objects[2].locked = true;
+        assert!(!scene.unbind_skin(2));
+        assert!(scene.objects[2].skin.is_some());
+    }
+
+    #[test]
+    fn deleting_a_bone_of_the_rig_renumbers_the_parts_weights_and_deleting_the_rig_frees_the_part() {
+        let mut scene = rig_and_bar();
+        scene.bind_to_rig(2, 1).unwrap();
+
+        // The root goes: the arm becomes bone 0, and what the root held stays put.
+        assert!(scene.remove_bone(1, 0));
+        let weights = scene.objects[2].weights.as_ref().unwrap();
+        assert!(share_on(&weights[1], 0) > 0.9);
+        assert!(share_on(&weights[0], crate::rig::geodesic::STATIC_INFLUENCE_INDEX) > 0.9);
+        assert_eq!(scene.objects[2].skin, Some(scene.objects[1].id));
+
+        // Deleting the rig leaves the part unbound, in place. It is object 1 now.
+        assert!(scene.remove_object(1));
+        assert_eq!(scene.objects[1].skin, None);
+        assert!(scene.objects[1].weights.is_none());
+        assert_eq!(scene.parent_of(1), None);
+    }
+
+    #[test]
+    fn a_bound_part_is_drawn_and_animated_with_its_rigs_pose() {
+        let mut scene = rig_and_bar();
+        scene.bind_to_rig(2, 1).unwrap();
+        let states = scene.draw_states();
+        assert!(states[2].weights.is_some());
+        assert!(states[2].skinning.is_some());
+
+        // The rig has no keys yet, so there is no animation for the part to play.
+        assert!(scene.evaluate_at(0.5)[2].skinning.is_none());
+
+        let quarter = glam::Quat::from_rotation_z(90f32.to_radians());
+        scene.objects[1]
+            .timeline
+            .set_key(0.0, vec![glam::Quat::IDENTITY, glam::Quat::IDENTITY]);
+        scene.objects[1]
+            .timeline
+            .set_key(1.0, vec![glam::Quat::IDENTITY, quarter]);
+        let frames = scene.evaluate_at(1.0);
+        let skinning = frames[2]
+            .skinning
+            .as_ref()
+            .expect("the part follows the rig's keys");
+        // The arm joint's matrix swings the far end of the bar up around (1, 0, 0).
+        let swung = skinning[1].transform_point3(glam::Vec3::new(2.0, 0.0, 0.0));
+        assert!(
+            (swung - glam::Vec3::new(1.0, 1.0, 0.0)).length() < 1e-3,
+            "{swung:?}"
+        );
+    }
+
+    #[test]
+    fn undo_takes_a_binding_back_off_and_redo_puts_it_on_again() {
+        let mut scene = rig_and_bar();
+        assert!(scene.change_with_undo(|scene| scene.bind_to_rig(2, 1).is_ok()));
+        assert!(scene.objects[2].skin.is_some());
+        assert!(scene.undo());
+        assert_eq!(scene.objects[2].skin, None);
+        assert!(scene.objects[2].weights.is_none());
+        assert_eq!(scene.parent_of(2), None);
+        assert!(scene.redo());
+        assert!(scene.objects[2].skin.is_some());
+        assert!(scene.objects[2].weights.is_some());
     }
 
     #[test]

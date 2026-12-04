@@ -145,6 +145,23 @@ bool rollBone({required BigInt boneIndex, required double angleDegrees}) =>
       angleDegrees: angleDegrees,
     );
 
+/// The rotation limit of bone `bone_index` of the active object, in degrees. A
+/// bone with no limit, or one that does not exist, has no limited axis.
+BoneLimit boneLimit({required BigInt boneIndex}) =>
+    RustLib.instance.api.crateApiSimpleBoneLimit(boneIndex: boneIndex);
+
+/// Sets how far bone `bone_index` of the active object may turn, as one undo step
+/// (typing or scrubbing in quick succession is one step). Each number is held
+/// between -180 and 180 degrees and `max` is held at or above `min`. A limit with
+/// no limited axis frees the bone. The pose keeps its rotations: the limit holds
+/// them when the pose is drawn, so the skin follows at once. False, changing
+/// nothing, for an unknown bone, a locked object or a number that is not a number.
+bool setBoneLimit({required BigInt boneIndex, required BoneLimit limit}) =>
+    RustLib.instance.api.crateApiSimpleSetBoneLimit(
+      boneIndex: boneIndex,
+      limit: limit,
+    );
+
 /// Adds the fingers of both hands (15 joints each: the thumb's three and the
 /// three of each of the other four fingers) to the active object, which must have
 /// the human body. They are sized by the forearm and follow its direction, and the
@@ -685,6 +702,27 @@ bool setObjectBoneParent({
 List<BigInt?> objectBoneParents() =>
     RustLib.instance.api.crateApiSimpleObjectBoneParents();
 
+/// Binds the mesh at `child` to the rig at `rig`, as Blender's Ctrl+P > Armature
+/// Deform > With Automatic Weights does: the mesh is parented to the rig and stays
+/// where it is, and its skin weights are computed from the rig's bones. From then
+/// on the rig's pose moves the mesh. One undo step. Returns (true, summary) or
+/// (false, why not).
+(bool, String) bindObjectToRig({required BigInt child, required BigInt rig}) =>
+    RustLib.instance.api.crateApiSimpleBindObjectToRig(child: child, rig: rig);
+
+/// Unbinds the mesh at `child` from its rig: its skin weights go, and it is no
+/// longer moved by the rig's pose. It stays parented to the rig until freed. One
+/// undo step. False, changing nothing, for a mesh that is not bound or is locked.
+bool unbindObjectSkin({required BigInt child}) =>
+    RustLib.instance.api.crateApiSimpleUnbindObjectSkin(child: child);
+
+/// For each object, in list order, the index of the rig it is bound to (None for
+/// an object that is not bound).
+List<BigInt?> objectSkins() => RustLib.instance.api.crateApiSimpleObjectSkins();
+
+/// For each object, in list order, what it is: "mesh", "rig", "camera" or "light".
+List<String> objectKinds() => RustLib.instance.api.crateApiSimpleObjectKinds();
+
 /// Brings every drawn placement up to date with the scene. Call after
 /// anything that changes a pose, so parts that follow bones follow it.
 void refreshModels() => RustLib.instance.api.crateApiSimpleRefreshModels();
@@ -777,6 +815,13 @@ void discardRecovery() => RustLib.instance.api.crateApiSimpleDiscardRecovery();
 (bool, String) saveScene({required String path}) =>
     RustLib.instance.api.crateApiSimpleSaveScene(path: path);
 
+/// Exports the whole scene to `path` as one binary glTF file (.glb): meshes with
+/// their colour, roughness and metalness, rigs and skins, cameras, lights, and the
+/// animation of bones and of placement baked at the scene's frame rate. Returns
+/// (true, summary) or (false, reason).
+(bool, String) exportGlb({required String path}) =>
+    RustLib.instance.api.crateApiSimpleExportGlb(path: path);
+
 /// Opens a Husk project file, replacing the whole scene, and looks at it.
 /// Returns (true, summary) or (false, reason); on false nothing changed.
 (bool, String) loadScene({required String path}) =>
@@ -847,6 +892,29 @@ bool cameraViewActive() =>
   height: height,
   fps: fps,
 );
+
+/// How far a joint may turn on each axis of its pose rotation, in degrees:
+/// `Some((min, max))` for an axis that is limited, None for one that turns freely.
+/// The axes are the joint's own, turned X first, then Y, then Z (see `rig::limits`).
+class BoneLimit {
+  final (double, double)? x;
+  final (double, double)? y;
+  final (double, double)? z;
+
+  const BoneLimit({this.x, this.y, this.z});
+
+  @override
+  int get hashCode => x.hashCode ^ y.hashCode ^ z.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is BoneLimit &&
+          runtimeType == other.runtimeType &&
+          x == other.x &&
+          y == other.y &&
+          z == other.z;
+}
 
 /// A light as the Properties panel shows it: sun or point, colour (red,
 /// green, blue, each 0 to 1), intensity, and the top of the intensity

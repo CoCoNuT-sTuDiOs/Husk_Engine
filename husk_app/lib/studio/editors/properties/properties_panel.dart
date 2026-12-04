@@ -2,7 +2,7 @@ import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
 import 'package:husk_app/src/rust/api/simple.dart'
-show ObjectMaterial, ObjectTransform, WorldSettings;
+show BoneLimit, ObjectMaterial, ObjectTransform, WorldSettings;
 import 'package:husk_app/studio/state/studio_actions.dart';
 import 'package:husk_app/studio/state/studio_controller.dart';
 import 'package:husk_app/ui/husk_theme.dart';
@@ -65,6 +65,10 @@ class PropertiesPanel extends StatelessWidget {
             CollapsibleSection(
               title: 'Roll (twist)',
               child: _RollSection(studio: studio),
+            ),
+            CollapsibleSection(
+              title: 'Limits',
+              child: _LimitsSection(studio: studio),
             ),
             CollapsibleSection(
               title: 'Output',
@@ -1025,6 +1029,103 @@ class _RollSection extends StatelessWidget {
         ElevatedButton(
           onPressed: roll == 0 ? null : () => studio.rollBone(bone, 0),
           child: const Text('Reset roll'),
+        ),
+      ],
+    );
+  }
+}
+
+/// How far the selected joint may turn on each of its own axes, in Pose Mode. An
+/// axis that is switched on starts locked (0 to 0), as in Blender's Limit Rotation
+/// constraint, and the pose is drawn inside the limits at once.
+class _LimitsSection extends StatelessWidget {
+  const _LimitsSection({required this.studio});
+
+  final StudioController studio;
+
+  @override
+  Widget build(BuildContext context) {
+    final bone = studio.selectedBone;
+    if (studio.mode != 'pose') {
+      return const Text(
+        'Limits work in Pose Mode: pick a joint, then set how far it may turn on each axis.',
+        style: HuskText.readout,
+      );
+    }
+    if (bone == null) {
+      return const Text('Click a joint dot first.', style: HuskText.readout);
+    }
+    final limit = studio.boneLimit(bone);
+
+    void apply(String axis, (double, double)? range) {
+      studio.setBoneLimit(
+        bone,
+        BoneLimit(
+          x: axis == 'x' ? range : limit.x,
+          y: axis == 'y' ? range : limit.y,
+          z: axis == 'z' ? range : limit.z,
+        ),
+      );
+    }
+
+    Widget axisRow(String axis, Color color, (double, double)? range) {
+      final on = range != null;
+      final (low, high) = range ?? (0.0, 0.0);
+      return Padding(
+        padding: const EdgeInsets.only(bottom: 6),
+        child: Row(
+          children: [
+            SizedBox(
+              width: 18,
+              child: Text(
+                axis.toUpperCase(),
+                style: TextStyle(fontSize: 12, color: color),
+              ),
+            ),
+            Switch(
+              value: on,
+              onChanged: (value) => apply(axis, value ? (0.0, 0.0) : null),
+            ),
+            Expanded(
+              child: NumberField(
+                label: 'min',
+                value: low,
+                enabled: on,
+                onChanged: (v) => apply(axis, (v, high)),
+              ),
+            ),
+            const SizedBox(width: 6),
+            Expanded(
+              child: NumberField(
+                label: 'max',
+                value: high,
+                enabled: on,
+                onChanged: (v) => apply(axis, (low, v)),
+              ),
+            ),
+          ],
+        ),
+      );
+    }
+
+    final limited = limit.x != null || limit.y != null || limit.z != null;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        const Text('Degrees, on the joint\'s own axes', style: HuskText.readout),
+        const SizedBox(height: 6),
+        axisRow('x', HuskColors.error, limit.x),
+        axisRow('y', HuskColors.success, limit.y),
+        axisRow('z', HuskColors.blue, limit.z),
+        const SizedBox(height: 4),
+        ElevatedButton(
+          onPressed: limited
+                   ? () => studio.setBoneLimit(
+                    bone,
+                    BoneLimit(x: null, y: null, z: null),
+                  )
+              : null,
+          child: const Text('Clear limits'),
         ),
       ],
     );

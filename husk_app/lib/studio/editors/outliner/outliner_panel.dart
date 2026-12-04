@@ -21,6 +21,8 @@ class OutlinerPanel extends StatelessWidget {
         final parents = studio.objectParents;
         final boneParents = studio.objectBoneParents;
         final locks = studio.objectLocks;
+        final kinds = studio.objectKinds;
+        final skins = studio.objectSkins;
         final rows = _treeOrder(parents);
         return ListView.builder(
           itemCount: rows.length,
@@ -29,7 +31,9 @@ class OutlinerPanel extends StatelessWidget {
             final isLocked = index < locks.length && locks[index];
             return _ObjectRow(
                   name: boneParents[index] == null
-                  ? names[index]
+                  ? (skins[index] == null
+                      ? names[index]
+                      : '${names[index]} (bound to ${names[skins[index]!]})')
                   : '${names[index]} (bone ${boneParents[index]})',
               active: index == active,
               depth: depth,
@@ -50,6 +54,22 @@ class OutlinerPanel extends StatelessWidget {
                       'Attach to bone ${studio.selectedBone} of ${names[active]}',
                     ),
                   ),
+                  if (kinds[index] == 'mesh')
+                  for (var rig = 0; rig < names.length; rig++)
+                    if (kinds[rig] == 'rig' && !_isBelow(parents, rig, index))
+                      PopupMenuItem<int>(
+                        value: -1000 - rig,
+                        child: Text(
+                          skins[index] == rig
+                              ? 'Bind again to ${names[rig]} (new weights)'
+                              : 'Bind to ${names[rig]}',
+                        ),
+                      ),
+                if (skins[index] != null)
+                  const PopupMenuItem<int>(
+                    value: -3,
+                    child: Text('Unbind from rig'),
+                  ),
                 if (parents[index] != null)
                   const PopupMenuItem<int>(
                     value: -1,
@@ -62,7 +82,11 @@ class OutlinerPanel extends StatelessWidget {
                       child: Text('Parent to ${names[other]}'),
                     ),
               ],
-                onMenu: (choice) => choice == -2
+              onMenu: (choice) => choice <= -1000
+                  ? actions.bindToRig(context, index, -1000 - choice)
+                  : choice == -3
+                  ? actions.unbindSkin(context, index)
+                  : choice == -2
                   ? actions.setBoneParent(
                       context,
                       index,

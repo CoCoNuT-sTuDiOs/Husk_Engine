@@ -70,7 +70,7 @@ pub fn mode_compat_test(object: &Object, mode: ObjectMode) -> bool {
     let has_bones = !object.skeleton.bones.is_empty();
     match object.kind {
         ObjectKind::Mesh => match mode {
-            ObjectMode::Edit => object.mesh.is_some(),
+            ObjectMode::Edit => object.mesh.is_some() && object.skin.is_none(),
             ObjectMode::Pose => has_bones,
             ObjectMode::WeightPaint => has_bones && object.mesh.is_some(),
             ObjectMode::Object => true,
@@ -221,6 +221,16 @@ mod tests {
         assert!(!mode_compat_test(&plain(), ObjectMode::Edit));
         assert!(!mode_compat_test(&camera(), ObjectMode::Edit));
         assert!(!mode_compat_test(&lamp(), ObjectMode::Edit));
+    }
+
+    #[test]
+    fn a_part_bound_to_a_rig_cannot_be_edited_because_its_skin_follows_the_rigs_bones() {
+        let mut bound = character();
+        bound.skeleton = Default::default();
+        assert!(mode_compat_test(&bound, ObjectMode::Edit));
+        bound.skin = Some(7);
+        assert!(!mode_compat_test(&bound, ObjectMode::Edit));
+        assert!(mode_compat_test(&bound, ObjectMode::Object));
     }
 
     #[test]

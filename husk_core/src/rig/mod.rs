@@ -20,7 +20,9 @@ pub struct Bone {
     /// A rule that makes this joint turn by a share of the twist of another joint
     /// (see `rig::twist`), or None for a joint that is posed on its own.
     pub twist: Option<twist::Twist>,
-
+    /// How far this joint may turn on each axis in the pose (see `rig::limits`),
+    /// or None for a joint that may turn freely.
+    pub limit: Option<limits::RotationLimit>,
 }
 
 impl Bone {
@@ -51,6 +53,7 @@ impl Skeleton {
             local_scale: glam::Vec3::ONE,
             role: None,
             twist: None,
+            limit: None,
         });
         self.bones.len() - 1
     }
@@ -77,3 +80,4 @@ pub mod bone_edit;
 pub mod voxel;
 pub mod humanoid;
 pub mod twist;
+pub mod limits;
