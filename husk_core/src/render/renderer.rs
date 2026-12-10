@@ -1,6 +1,12 @@
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Mutex;
 use std::time::{Duration, Instant};
 use wgpu::util::DeviceExt;
 
+use crate::render::shadow::{
+    ShadowSettings, ShadowTarget, ShadowUniform, MAX_POINT_SHADOWS, MAX_SUN_SHADOWS, POINT_FACES,
+    POINT_SHADOW_SIZE, SUN_SHADOW_SIZE,
+};
 use crate::scene::light::MAX_LIGHTS;
 
 #[repr(C)]
@@ -10,6 +16,7 @@ struct Vertex {
     normal: [f32; 3],
     joint_indices: [u32; 4],
     weights: [f32; 4],
+    uv: [f32; 2],
 }
 
 impl Vertex {
@@ -37,6 +44,11 @@ impl Vertex {
                     offset: 40,
                     shader_location: 3,
                     format: wgpu::VertexFormat::Float32x4,
+                },
+                wgpu::VertexAttribute {
+                    offset: 56,
+                    shader_location: 4,
+                    format: wgpu::VertexFormat::Float32x2,
                 },
             ],
         }
@@ -374,6 +386,10 @@ struct RenderObject {
     mesh_data: std::sync::Arc<crate::geometry::mesh::MeshData>,
     model: glam::Mat4,
     base_color: [f32; 4],
+    /// Whether the object is drawn into the shadow maps (a mesh is, the
+    /// markers of cameras, lights and rigs are not).
+    #[allow(dead_code)]
+    casts_shadow: bool,
     // Roughness, metalness and two unused values, as the shader reads them.
     material: [f32; 4],
 }
@@ -385,6 +401,69 @@ pub struct CameraView {
     pub world: glam::Mat4,
     pub fov_degrees: f32,
     pub frame_aspect: f32,
+}
+
+/// The GPU side of shadows: the shadow maps (a layer for each sun, six for
+/// each point light), what draws into them, and the ground that shows them.
+struct ShadowGpu {
+    /// The textures are kept here; the views below are what is used.
+    #[allow(dead_code)]
+    sun_texture: wgpu::Texture,
+    #[allow(dead_code)]
+    point_texture: wgpu::Texture,
+    /// One view of each layer, to draw into.
+    sun_layers: Vec<wgpu::TextureView>,
+    point_layers: Vec<wgpu::TextureView>,
+    /// What the shader reads about shadows (see `ShadowUniform`).
+    buffer: wgpu::Buffer,
+    /// The shadow pass's own group 3: only `buffer`, because a texture
+    /// cannot be drawn into and read in the same pass.
+    pass_bind_group: wgpu::BindGroup,
+    /// Draws the objects' depth into a shadow map.
+    pipeline: wgpu::RenderPipeline,
+    /// Draws the ground that shows the shadows.
+    ground_pipeline: wgpu::RenderPipeline,
+    ground_pipeline_msaa: Option<wgpu::RenderPipeline>,
+    ground_buffer: wgpu::Buffer,
+    ground_bind_group: wgpu::BindGroup,
+}
+
+/// The lights the shader shines (as `lights_uniform` packed them), in the form
+/// the shadow plan wants: a placement and a light each. Only what the plan
+/// reads is carried over: where a light is, which way it faces, its kind and
+/// whether it shines at all. Planning from the packed lights means the shadows
+/// always agree with the light the shader shines.
+fn lights_for_shadows(
+    packed: &LightsUniform,
+) -> Vec<(crate::scene::transform::Transform, crate::scene::light::Light)> {
+    packed
+        .items
+        .iter()
+        .take((packed.count[0] as usize).min(MAX_LIGHTS))
+        .map(|item| {
+            let mut transform = crate::scene::transform::Transform::default();
+            transform.translation =
+                glam::Vec3::new(item.position[0], item.position[1], item.position[2]);
+            let direction =
+                glam::Vec3::new(item.direction[0], item.direction[1], item.direction[2]);
+            if direction.length_squared() > 1e-12 {
+                transform.rotation =
+                    glam::Quat::from_rotation_arc(-glam::Vec3::Z, direction.normalize());
+            }
+            let kind = if item.position[3] > 0.5 {
+                crate::scene::light::LightKind::Point
+            } else {
+                crate::scene::light::LightKind::Sun
+            };
+            let brightness = item.color[0].max(item.color[1]).max(item.color[2]);
+            let light = crate::scene::light::Light {
+                kind,
+                color: [1.0, 1.0, 1.0],
+                intensity: brightness,
+            };
+            (transform, light)
+        })
+        .collect()
 }
 
 pub struct Renderer {
@@ -441,16 +520,63 @@ pub struct Renderer {
     /// The bone whose weights the active object is drawn as colours of (blue
     /// for 0 up to red for 1), or None for the normal look.
     weight_view: Option<usize>,
+    /// How many samples each pixel is drawn with: 1, or `SAMPLES_NORMAL` with
+    /// anti-aliasing (see `set_high_quality`).
+    samples: u32,
+    /// The multisampled colour target the scene is drawn into, which is then
+    /// resolved into `texture`. None with one sample.
+    #[allow(dead_code)]
+    msaa_texture: Option<wgpu::Texture>,
+    msaa_view: Option<wgpu::TextureView>,
+    /// The same three pipelines made for `samples` samples. None for a
+    /// renderer started without anti-aliasing (the shape tray's previews).
+    pipeline_msaa: Option<wgpu::RenderPipeline>,
+    grid_pipeline_msaa: Option<wgpu::RenderPipeline>,
+    background_pipeline_msaa: Option<wgpu::RenderPipeline>,
+    /// The shadow maps and what draws and shows them (see `ShadowGpu`).
+    shadow: ShadowGpu,
+    /// Whether this renderer has shadow maps of full size (the viewport) or of
+    /// 1 by 1 pixel (the shape tray's previews, which never have shadows).
+    shadow_capable: bool,
+    /// The World's Shadows switch, and how dark and how soft shadows are.
+    world_shadows: bool,
+    shadow_settings: ShadowSettings,
+    /// Whether the viewport's quality allows shadows (Normal does, Low does not).
+    quality_shadows: bool,
+    /// The lights as the shader has them: the shadows are planned from them.
+    shadow_lights: Mutex<LightsUniform>,
+    /// Set when anything the shadows depend on changes: the maps are drawn
+    /// again at the next frame, and not before.
+    shadows_dirty: AtomicBool,
+    /// Whether the maps hold shadows now (the ground shows them only then).
+    shadows_drawn: bool,
+    /// Whether every object is drawn with the UV checker (see `set_uv_checker`).
+    uv_checker: bool,
 }
 
 const BYTES_PER_PIXEL: u32 = 4;
 
+/// The number of samples per pixel of the viewport at Normal quality (MSAA).
+const SAMPLES_NORMAL: u32 = 4;
+
 impl Renderer {
     pub fn new(width: u32, height: u32, mesh: crate::geometry::mesh::MeshData) -> Self {
-        pollster::block_on(Self::new_async(width, height, mesh))
+        pollster::block_on(Self::new_async(width, height, mesh, SAMPLES_NORMAL))
     }
 
-    async fn new_async(width: u32, height: u32, mesh: crate::geometry::mesh::MeshData) -> Self {
+    /// A renderer that draws one sample per pixel (no anti-aliasing): the
+    /// shape tray's previews, whose transparent background needs edges that
+    /// are not blended.
+    pub fn new_plain(width: u32, height: u32, mesh: crate::geometry::mesh::MeshData) -> Self {
+        pollster::block_on(Self::new_async(width, height, mesh, 1))
+    }
+
+async fn new_async(
+        width: u32,
+        height: u32,
+        mesh: crate::geometry::mesh::MeshData,
+        samples: u32,
+    ) -> Self {
         let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
             backends: wgpu::Backends::PRIMARY,
             ..Default::default()
@@ -487,6 +613,27 @@ impl Renderer {
             .await
             .expect("Failed to create wgpu device");
 
+        // Anti-aliasing needs the GPU to support the sample count for both the
+        // colour and the depth format, and a software renderer is too slow for it.
+        // Only the viewport asks for anti-aliasing, and only the viewport has
+        // shadows: the shape tray's previews ask for one sample.
+        let with_shadows = samples > 1;
+        let samples = if samples > 1
+           && adapter.get_info().device_type != wgpu::DeviceType::Cpu
+            && adapter
+                .get_texture_format_features(wgpu::TextureFormat::Rgba8Unorm)
+                .flags
+                .sample_count_supported(samples)
+            && adapter
+                .get_texture_format_features(wgpu::TextureFormat::Depth32Float)
+                .flags
+                .sample_count_supported(samples)
+        {
+            samples
+        } else {
+            1
+        };
+
         let texture = device.create_texture(&wgpu::TextureDescriptor {
             label: Some("husk_offscreen_texture"),
             size: wgpu::Extent3d {
@@ -522,7 +669,7 @@ impl Renderer {
             source: wgpu::ShaderSource::Wgsl(include_str!("shader.wgsl").into()),
         });
 
-        let depth_texture = device.create_texture(&wgpu::TextureDescriptor {
+                let depth_texture = device.create_texture(&wgpu::TextureDescriptor {
             label: Some("husk_depth_texture"),
             size: wgpu::Extent3d {
                 width,
@@ -530,13 +677,15 @@ impl Renderer {
                 depth_or_array_layers: 1,
             },
             mip_level_count: 1,
-            sample_count: 1,
+            sample_count: samples,
+
             dimension: wgpu::TextureDimension::D2,
             format: wgpu::TextureFormat::Depth32Float,
             usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
             view_formats: &[],
         });
         let depth_view = depth_texture.create_view(&wgpu::TextureViewDescriptor::default());
+        let (msaa_texture, msaa_view) = Self::make_msaa_target(&device, width, height, samples);
 
         let bind_group_layout =
             device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
@@ -609,11 +758,133 @@ impl Renderer {
             }],
         });
 
+// The shadow maps, made once: a layer for each sun and six for each point
+        // light (one per way along each axis). The shape tray's previews never
+        // have shadows, so theirs are 1 by 1 pixel.
+        let (sun_shadow_size, point_shadow_size) = if with_shadows {
+            (SUN_SHADOW_SIZE, POINT_SHADOW_SIZE)
+        } else {
+            (1, 1)
+        };
+        let sun_shadow_layer_count = MAX_SUN_SHADOWS as u32;
+        let point_shadow_layer_count = (MAX_POINT_SHADOWS * POINT_FACES) as u32;
+        let make_shadow_texture = |label: &str, size: u32, layers: u32| {
+            device.create_texture(&wgpu::TextureDescriptor {
+                label: Some(label),
+                size: wgpu::Extent3d {
+                    width: size,
+                    height: size,
+                    depth_or_array_layers: layers,
+                },
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format: wgpu::TextureFormat::Depth32Float,
+                usage: wgpu::TextureUsages::RENDER_ATTACHMENT
+                    | wgpu::TextureUsages::TEXTURE_BINDING,
+                view_formats: &[],
+            })
+        };
+        let sun_shadow_texture = make_shadow_texture(
+            "husk_sun_shadow_maps",
+            sun_shadow_size,
+            sun_shadow_layer_count,
+        );
+        let point_shadow_texture = make_shadow_texture(
+            "husk_point_shadow_maps",
+            point_shadow_size,
+            point_shadow_layer_count,
+        );
+        // One view of each layer to draw into, and one view of all the layers
+        // to read.
+        let shadow_layer_views = |texture: &wgpu::Texture, layers: u32| -> Vec<wgpu::TextureView> {
+            (0..layers)
+                .map(|layer| {
+                    texture.create_view(&wgpu::TextureViewDescriptor {
+                        label: Some("husk_shadow_layer_view"),
+                        dimension: Some(wgpu::TextureViewDimension::D2),
+                        base_array_layer: layer,
+                        array_layer_count: Some(1),
+                        ..Default::default()
+                    })
+                })
+                .collect()
+        };
+        let sun_shadow_layers = shadow_layer_views(&sun_shadow_texture, sun_shadow_layer_count);
+        let point_shadow_layers =
+            shadow_layer_views(&point_shadow_texture, point_shadow_layer_count);
+        let sun_shadow_array_view = sun_shadow_texture.create_view(&wgpu::TextureViewDescriptor {
+            label: Some("husk_sun_shadow_array_view"),
+            dimension: Some(wgpu::TextureViewDimension::D2Array),
+            ..Default::default()
+        });
+        let point_shadow_array_view =
+            point_shadow_texture.create_view(&wgpu::TextureViewDescriptor {
+                label: Some("husk_point_shadow_array_view"),
+                dimension: Some(wgpu::TextureViewDimension::D2Array),
+                ..Default::default()
+            });
+        let shadow_sampler = device.create_sampler(&wgpu::SamplerDescriptor {
+            label: Some("husk_shadow_sampler"),
+            address_mode_u: wgpu::AddressMode::ClampToEdge,
+            address_mode_v: wgpu::AddressMode::ClampToEdge,
+            address_mode_w: wgpu::AddressMode::ClampToEdge,
+            mag_filter: wgpu::FilterMode::Linear,
+            min_filter: wgpu::FilterMode::Linear,
+            mipmap_filter: wgpu::FilterMode::Nearest,
+            compare: Some(wgpu::CompareFunction::LessEqual),
+            ..Default::default()
+        });
+        // No shadows until the first frame plans some.
+        let no_shadows: ShadowUniform = bytemuck::Zeroable::zeroed();
+        let shadow_buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            label: Some("husk_shadow_buffer"),
+            contents: bytemuck::bytes_of(&no_shadows),
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+        });
+
         let world_bind_group_layout =
-            device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+               device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
                 label: Some("husk_world_bind_group_layout"),
-                entries: &[wgpu::BindGroupLayoutEntry {
-                    binding: 0,
+                entries: &[
+                    wgpu::BindGroupLayoutEntry {
+                        binding: 1,
+                        visibility: wgpu::ShaderStages::FRAGMENT,
+                        ty: wgpu::BindingType::Buffer {
+                            ty: wgpu::BufferBindingType::Uniform,
+                            has_dynamic_offset: false,
+                            min_binding_size: None,
+                        },
+                        count: None,
+                    },
+                    wgpu::BindGroupLayoutEntry {
+                        binding: 2,
+                        visibility: wgpu::ShaderStages::FRAGMENT,
+                        ty: wgpu::BindingType::Texture {
+                            sample_type: wgpu::TextureSampleType::Depth,
+                            view_dimension: wgpu::TextureViewDimension::D2Array,
+                            multisampled: false,
+                        },
+                        count: None,
+                    },
+                    wgpu::BindGroupLayoutEntry {
+                        binding: 3,
+                        visibility: wgpu::ShaderStages::FRAGMENT,
+                        ty: wgpu::BindingType::Texture {
+                            sample_type: wgpu::TextureSampleType::Depth,
+                            view_dimension: wgpu::TextureViewDimension::D2Array,
+                            multisampled: false,
+                        },
+                        count: None,
+                    },
+                    wgpu::BindGroupLayoutEntry {
+                        binding: 4,
+                        visibility: wgpu::ShaderStages::FRAGMENT,
+                        ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Comparison),
+                        count: None,
+                    },
+                    wgpu::BindGroupLayoutEntry {
+                binding: 0,
                     visibility: wgpu::ShaderStages::FRAGMENT,
                     ty: wgpu::BindingType::Buffer {
                         ty: wgpu::BufferBindingType::Uniform,
@@ -633,7 +904,24 @@ impl Renderer {
         let world_bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("husk_world_bind_group"),
             layout: &world_bind_group_layout,
-            entries: &[wgpu::BindGroupEntry {
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: shadow_buffer.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 2,
+                    resource: wgpu::BindingResource::TextureView(&sun_shadow_array_view),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 3,
+                    resource: wgpu::BindingResource::TextureView(&point_shadow_array_view),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 4,
+                    resource: wgpu::BindingResource::Sampler(&shadow_sampler),
+                },
+                wgpu::BindGroupEntry {
                 binding: 0,
                 resource: world_buffer.as_entire_binding(),
             }],
@@ -650,7 +938,7 @@ impl Renderer {
                 push_constant_ranges: &[],
         });
 
-        let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        let make_pipeline = |count: u32| device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
             label: Some("husk_cube_pipeline"),
             layout: Some(&pipeline_layout),
             vertex: wgpu::VertexState {
@@ -685,12 +973,179 @@ impl Renderer {
                 stencil: wgpu::StencilState::default(),
                 bias: wgpu::DepthBiasState::default(),
             }),
-            multisample: wgpu::MultisampleState::default(),
+            multisample: wgpu::MultisampleState {
+                count,
+                mask: !0,
+                alpha_to_coverage_enabled: false,
+            },
             multiview: None,
             cache: None,
         });
 
-                // The ground grid: drawn after the objects, tested against their
+let pipeline = make_pipeline(1);
+        let pipeline_msaa = if samples > 1 {
+            Some(make_pipeline(samples))
+        } else {
+            None
+        };
+
+// The shadow pass draws the objects into the shadow maps as each light
+        // sees them. It has the objects' own groups 0 and 1 (placement and
+        // pose) and the lights' group 2, but its group 3 holds only the shadow
+        // numbers: a texture cannot be drawn into and read in the same pass.
+        let shadow_pass_layout =
+            device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+                label: Some("husk_shadow_pass_bind_group_layout"),
+                entries: &[wgpu::BindGroupLayoutEntry {
+                    binding: 1,
+                    visibility: wgpu::ShaderStages::VERTEX,
+                    ty: wgpu::BindingType::Buffer {
+                        ty: wgpu::BufferBindingType::Uniform,
+                        has_dynamic_offset: false,
+                        min_binding_size: None,
+                    },
+                    count: None,
+                }],
+            });
+        let shadow_pass_bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("husk_shadow_pass_bind_group"),
+            layout: &shadow_pass_layout,
+            entries: &[wgpu::BindGroupEntry {
+                binding: 1,
+                resource: shadow_buffer.as_entire_binding(),
+            }],
+        });
+        let shadow_pipeline_layout =
+            device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+                label: Some("husk_shadow_pipeline_layout"),
+                bind_group_layouts: &[
+                    &bind_group_layout,
+                    &bone_bind_group_layout,
+                    &lights_bind_group_layout,
+                    &shadow_pass_layout,
+                ],
+                push_constant_ranges: &[],
+            });
+        let shadow_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("husk_shadow_pipeline"),
+            layout: Some(&shadow_pipeline_layout),
+            vertex: wgpu::VertexState {
+                module: &shader,
+                entry_point: "vs_shadow",
+                compilation_options: wgpu::PipelineCompilationOptions::default(),
+                buffers: &[Vertex::desc()],
+            },
+            fragment: None,
+            primitive: wgpu::PrimitiveState {
+                topology: wgpu::PrimitiveTopology::TriangleList,
+                strip_index_format: None,
+                front_face: wgpu::FrontFace::Ccw,
+                cull_mode: None,
+                polygon_mode: wgpu::PolygonMode::Fill,
+                unclipped_depth: false,
+                conservative: false,
+            },
+            depth_stencil: Some(wgpu::DepthStencilState {
+                format: wgpu::TextureFormat::Depth32Float,
+                depth_write_enabled: true,
+                depth_compare: wgpu::CompareFunction::Less,
+                stencil: wgpu::StencilState::default(),
+                bias: wgpu::DepthBiasState {
+                    constant: 2,
+                    slope_scale: 2.0,
+                    clamp: 0.0,
+                },
+            }),
+            multisample: wgpu::MultisampleState {
+                count: 1,
+                mask: !0,
+                alpha_to_coverage_enabled: false,
+            },
+            multiview: None,
+            cache: None,
+        });
+
+        // The ground that shows the shadows: a big square at y = 0 with the
+        // same groups as the objects, drawn after them and before the grid,
+        // black and see-through where it is lit.
+        let make_ground_pipeline = |count: u32| device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("husk_ground_shadow_pipeline"),
+            layout: Some(&pipeline_layout),
+            vertex: wgpu::VertexState {
+                module: &shader,
+                entry_point: "vs_ground",
+                compilation_options: wgpu::PipelineCompilationOptions::default(),
+                buffers: &[],
+            },
+            fragment: Some(wgpu::FragmentState {
+                module: &shader,
+                entry_point: "fs_ground",
+                compilation_options: wgpu::PipelineCompilationOptions::default(),
+                targets: &[Some(wgpu::ColorTargetState {
+                    format: wgpu::TextureFormat::Rgba8Unorm,
+                    blend: Some(wgpu::BlendState::ALPHA_BLENDING),
+                    write_mask: wgpu::ColorWrites::ALL,
+                })],
+            }),
+            primitive: wgpu::PrimitiveState {
+                topology: wgpu::PrimitiveTopology::TriangleList,
+                strip_index_format: None,
+                front_face: wgpu::FrontFace::Ccw,
+                cull_mode: None,
+                polygon_mode: wgpu::PolygonMode::Fill,
+                unclipped_depth: false,
+                conservative: false,
+            },
+            depth_stencil: Some(wgpu::DepthStencilState {
+                format: wgpu::TextureFormat::Depth32Float,
+                depth_write_enabled: false,
+                depth_compare: wgpu::CompareFunction::LessEqual,
+                stencil: wgpu::StencilState::default(),
+                bias: wgpu::DepthBiasState::default(),
+            }),
+            multisample: wgpu::MultisampleState {
+                count,
+                mask: !0,
+                alpha_to_coverage_enabled: false,
+            },
+            multiview: None,
+            cache: None,
+        });
+        let ground_pipeline = make_ground_pipeline(1);
+        let ground_pipeline_msaa = if samples > 1 {
+            Some(make_ground_pipeline(samples))
+        } else {
+            None
+        };
+        let ground_buffer = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("husk_ground_buffer"),
+            size: std::mem::size_of::<SceneUniform>() as u64,
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        let ground_bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("husk_ground_bind_group"),
+            layout: &bind_group_layout,
+            entries: &[wgpu::BindGroupEntry {
+                binding: 0,
+                resource: ground_buffer.as_entire_binding(),
+            }],
+        });
+        let shadow_gpu = ShadowGpu {
+            sun_texture: sun_shadow_texture,
+            point_texture: point_shadow_texture,
+            sun_layers: sun_shadow_layers,
+            point_layers: point_shadow_layers,
+            buffer: shadow_buffer,
+            pass_bind_group: shadow_pass_bind_group,
+            pipeline: shadow_pipeline,
+            ground_pipeline,
+            ground_pipeline_msaa,
+            ground_buffer,
+            ground_bind_group,
+        };
+
+        // The ground grid: drawn after the objects, tested against their
         // depth but not writing any, and blended over them.
         let grid_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("husk_grid_shader"),
@@ -729,7 +1184,7 @@ impl Renderer {
             bind_group_layouts: &[&grid_bind_group_layout],
             push_constant_ranges: &[],
         });
-        let grid_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        let make_grid_pipeline = |count: u32| device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
             label: Some("husk_grid_pipeline"),
             layout: Some(&grid_pipeline_layout),
             vertex: wgpu::VertexState {
@@ -764,12 +1219,23 @@ impl Renderer {
                 stencil: wgpu::StencilState::default(),
                 bias: wgpu::DepthBiasState::default(),
             }),
-            multisample: wgpu::MultisampleState::default(),
-            multiview: None,
+            multisample: wgpu::MultisampleState {
+                count,
+                mask: !0,
+                alpha_to_coverage_enabled: false,
+            },
+             multiview: None,
             cache: None,
         });
 
-                // The background gradient: one full-screen pass drawn before the
+let grid_pipeline = make_grid_pipeline(1);
+        let grid_pipeline_msaa = if samples > 1 {
+            Some(make_grid_pipeline(samples))
+        } else {
+            None
+        };
+
+        // The background gradient: one full-screen pass drawn before the
         // objects, ignoring depth.
         let background_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("husk_background_shader"),
@@ -809,7 +1275,7 @@ impl Renderer {
                 bind_group_layouts: &[&background_bind_group_layout],
                 push_constant_ranges: &[],
             });
-        let background_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            let make_background_pipeline = |count: u32| device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
             label: Some("husk_background_pipeline"),
             layout: Some(&background_pipeline_layout),
             vertex: wgpu::VertexState {
@@ -844,10 +1310,20 @@ impl Renderer {
                 stencil: wgpu::StencilState::default(),
                 bias: wgpu::DepthBiasState::default(),
             }),
-            multisample: wgpu::MultisampleState::default(),
-            multiview: None,
+            multisample: wgpu::MultisampleState {
+                count,
+                mask: !0,
+                alpha_to_coverage_enabled: false,
+            },
+             multiview: None,
             cache: None,
         });
+        let background_pipeline = make_background_pipeline(1);
+        let background_pipeline_msaa = if samples > 1 {
+            Some(make_background_pipeline(samples))
+        } else {
+            None
+        };
 
         let mut orbit_target = glam::Vec3::ZERO;
         let mut orbit_distance = 3.354_102_f32;
@@ -922,6 +1398,21 @@ impl Renderer {
             background_top: crate::scene::world::World::default().background_top,
             gradient_on: false,
             weight_view: None,
+            samples,
+            msaa_texture,
+            msaa_view,
+            pipeline_msaa,
+            grid_pipeline_msaa,
+            background_pipeline_msaa,
+            shadow: shadow_gpu,
+            shadow_capable: with_shadows,
+            world_shadows: true,
+            shadow_settings: ShadowSettings::default(),
+            quality_shadows: true,
+            shadow_lights: Mutex::new(bytemuck::Zeroable::zeroed()),
+            shadows_dirty: AtomicBool::new(true),
+            shadows_drawn: false,
+            uv_checker:false,
         }
         }
 
@@ -990,11 +1481,13 @@ impl Renderer {
             .positions
             .iter()
             .zip(mesh.normals.iter())
-            .map(|(position, normal)| Vertex {
-                position: *position,
+            .enumerate()
+            .map(|(index, (position, normal))| Vertex {
+            position: *position,
                 normal: *normal,
                 joint_indices: [0, 0, 0, 0],
                 weights: [1.0, 0.0, 0.0, 0.0],
+                uv: mesh.uv_at(index),
             })
             .collect();
 
@@ -1026,13 +1519,14 @@ impl Renderer {
             model,
             base_color,
             material: [0.4, 0.2, 0.0, 0.0],
+            casts_shadow: true,
         }
         }
 
     pub fn render_preview(mesh: crate::geometry::mesh::MeshData, size: u32) -> Vec<u8> {
         // A light neutral grey-blue, so the shape reads on the dark panel.
         const PREVIEW_COLOR: [f32; 4] = [0.70, 0.72, 0.76, 1.0];
-        let mut renderer = Renderer::new(size, size, mesh);
+        let mut renderer = Renderer::new_plain(size, size, mesh);
         renderer.show_grid = false;
         renderer.objects[0].base_color = PREVIEW_COLOR;
         // Fit the whole shape (its bounding sphere) in the frame, so every
@@ -1138,6 +1632,7 @@ impl Renderer {
             glam::Mat4::look_at_rh(position, self.orbit_target, glam::Vec3::Y).inverse();
         let model = placed * glam::Mat4::from_scale(glam::Vec3::splat(self.orbit_distance * 0.06));
         let index = self.add_object(mesh, model, CAMERA_COLOR);
+            self.objects[index].casts_shadow = false;
         (index, model, CAMERA_COLOR)
     }
 
@@ -1160,6 +1655,7 @@ impl Renderer {
             glam::Mat4::look_at_rh(position, self.orbit_target, glam::Vec3::Y).inverse();
         let model = placed * glam::Mat4::from_scale(glam::Vec3::splat(self.orbit_distance * 0.06));
         let index = self.add_object(mesh, model, LIGHT_COLOR);
+        self.objects[index].casts_shadow = false;
         (index, model, LIGHT_COLOR)
     }
 
@@ -1180,6 +1676,7 @@ impl Renderer {
         }
         let model = glam::Mat4::from_translation(self.orbit_target);
         let index = self.add_object(mesh, model, RIG_COLOR);
+        self.objects[index].casts_shadow = false;
         (index, model, RIG_COLOR)
     }
 
@@ -1191,6 +1688,7 @@ impl Renderer {
         model: glam::Mat4,
         base_color: [f32; 4],
     ) -> usize {
+        self.shadows_dirty.store(true, Ordering::Relaxed);
         let object = Self::create_object(
             &self.device,
             &self.bind_group_layout,
@@ -1428,7 +1926,7 @@ impl Renderer {
             usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
             view_formats: &[],
         });
-        self.depth_texture = self.device.create_texture(&wgpu::TextureDescriptor {
+                self.depth_texture = self.device.create_texture(&wgpu::TextureDescriptor {
             label: Some("husk_depth_texture"),
             size: wgpu::Extent3d {
                 width,
@@ -1436,15 +1934,19 @@ impl Renderer {
                 depth_or_array_layers: 1,
             },
             mip_level_count: 1,
-            sample_count: 1,
+            sample_count: self.samples,
             dimension: wgpu::TextureDimension::D2,
             format: wgpu::TextureFormat::Depth32Float,
             usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
             view_formats: &[],
         });
-        self.depth_view = self
+                self.depth_view = self
             .depth_texture
             .create_view(&wgpu::TextureViewDescriptor::default());
+        let (msaa_texture, msaa_view) =
+            Self::make_msaa_target(&self.device, width, height, self.samples);
+        self.msaa_texture = msaa_texture;
+        self.msaa_view = msaa_view;
 
         let unpadded_bytes_per_row = width * BYTES_PER_PIXEL;
         let align = wgpu::COPY_BYTES_PER_ROW_ALIGNMENT;
@@ -1542,7 +2044,11 @@ impl Renderer {
                     material: [
                     object.material[0],
                     object.material[1],
-                    weight_view_flag(self.weight_view, index == self.active_object),
+                    if self.uv_checker {
+                        -1.0
+                    } else {
+                        weight_view_flag(self.weight_view, index == self.active_object)
+                    },
                     if object.preserve_volume { 1.0 } else { 0.0 },
                     ],
                 camera_pos: [eye.x, eye.y, eye.z, 1.0],
@@ -1554,7 +2060,24 @@ impl Renderer {
             );
         }
 
-                // The ground grid reads the camera from its own uniform.
+        // The ground that shows shadows reads the camera from a uniform of its own.
+        let ground_uniform = SceneUniform {
+            view_proj: view_proj.to_cols_array_2d(),
+            model: glam::Mat4::IDENTITY.to_cols_array_2d(),
+            normal_matrix: glam::Mat4::IDENTITY.to_cols_array_2d(),
+            light_dir,
+            light_color: [1.0, 1.0, 1.0, 1.0],
+            base_color: [0.0, 0.0, 0.0, 1.0],
+            material: [0.0, 0.0, 0.0, 0.0],
+            camera_pos: [eye.x, eye.y, eye.z, 1.0],
+        };
+        self.queue.write_buffer(
+            &self.shadow.ground_buffer,
+            0,
+            bytemuck::bytes_of(&ground_uniform),
+        );
+
+        // The ground grid reads the camera from its own uniform.
         let grid_line = grid_line_brightness(
             self.clear_color.r,
             self.clear_color.g,
@@ -1601,12 +2124,20 @@ impl Renderer {
         let mut encoder = self
         .device
             .create_command_encoder(&wgpu::CommandEncoderDescriptor { label: None });
+        self.draw_shadow_maps(&mut encoder);
         {
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("husk_cube_pass"),
                 color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                    view: &view,
-                    resolve_target: None,
+                 view: match (&self.msaa_view, self.samples > 1) {
+                        (Some(msaa), true) => msaa,
+                        _ => &view,
+                    },
+                    resolve_target: if self.samples > 1 && self.msaa_view.is_some() {
+                        Some(&view)
+                    } else {
+                        None
+                    },
                     ops: wgpu::Operations {
                         load: wgpu::LoadOp::Clear(wgpu::Color {
                             r: self.clear_color.r,
@@ -1631,11 +2162,11 @@ impl Renderer {
 
             // The background gradient goes first, behind everything.
             if self.gradient_on {
-                pass.set_pipeline(&self.background_pipeline);
+                pass.set_pipeline(self.current_background_pipeline());
                 pass.set_bind_group(0, &self.background_bind_group, &[]);
                 pass.draw(0..3, 0..1);
             }
-            pass.set_pipeline(&self.pipeline);
+            pass.set_pipeline(self.current_pipeline());
             pass.set_bind_group(2, &self.lights_bind_group, &[]);
             pass.set_bind_group(3, &self.world_bind_group, &[]);
             for object in &self.objects {
@@ -1651,12 +2182,24 @@ impl Renderer {
                                 pass.draw_indexed(0..object.num_indices, 0, 0..1);
             }
 
+            // The ground that shows the shadows: black, as see-through as the ground
+            // is lit, over the background and under the grid. It stays on while
+            // looking through the scene camera, since the video shows shadows.
+            if self.shadows_drawn {
+                if let Some(first) = self.objects.first() {
+                    pass.set_pipeline(self.current_ground_pipeline());
+                    pass.set_bind_group(0, &self.shadow.ground_bind_group, &[]);
+                    pass.set_bind_group(1, &first.bone_bind_group, &[]);
+                    pass.draw(0..6, 0..1);
+                }
+            }
+
             // The ground grid goes last, so objects hide it where they are
             // in front and it shows through where they cross the ground.
             // Looking through the scene camera, it stays off: that view is
             // what the video will show.
             if self.show_grid && self.camera_through().is_none() {
-                pass.set_pipeline(&self.grid_pipeline);
+                pass.set_pipeline(self.current_grid_pipeline());
                 pass.set_bind_group(0, &self.grid_bind_group, &[]);
                 pass.draw(0..3, 0..1);
             }
@@ -1731,8 +2274,227 @@ impl Renderer {
             self.frame_time_count = 0;
         }
     }
+    /// The depth texture and its view for a frame `width` by `height` pixels
+    /// drawn with `samples` samples per pixel.
+    fn make_depth_target(
+        device: &wgpu::Device,
+        width: u32,
+        height: u32,
+        samples: u32,
+    ) -> (wgpu::Texture, wgpu::TextureView) {
+        let texture = device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("husk_depth_texture"),
+            size: wgpu::Extent3d {
+                width,
+                height,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: samples,
+            dimension: wgpu::TextureDimension::D2,
+            format: wgpu::TextureFormat::Depth32Float,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
+            view_formats: &[],
+        });
+        let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
+        (texture, view)
+    }
+
+    /// The multisampled colour target that the scene is drawn into and then
+    /// resolved into the offscreen texture. None, and nothing made, for one
+    /// sample.
+    fn make_msaa_target(
+        device: &wgpu::Device,
+        width: u32,
+        height: u32,
+        samples: u32,
+    ) -> (Option<wgpu::Texture>, Option<wgpu::TextureView>) {
+        if samples <= 1 {
+            return (None, None);
+        }
+        let texture = device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("husk_msaa_texture"),
+            size: wgpu::Extent3d {
+                width,
+                height,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: samples,
+            dimension: wgpu::TextureDimension::D2,
+            format: wgpu::TextureFormat::Rgba8Unorm,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
+            view_formats: &[],
+        });
+        let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
+        (Some(texture), Some(view))
+    }
+
+    /// Normal quality (`on`) draws with anti-aliasing; Low quality draws one
+    /// sample per pixel. Returns whether the renderer is in the asked state
+    /// now: false when anti-aliasing was asked for but this renderer cannot
+    /// do it (the GPU does not support it, or it was started without).
+    pub fn set_high_quality(&mut self, on: bool) -> bool {
+        // Low quality turns shadows off, whatever the GPU can do about
+        // anti-aliasing.
+        self.quality_shadows = on;
+        self.shadows_dirty.store(true, Ordering::Relaxed);
+        let wanted = if on { SAMPLES_NORMAL } else { 1 };
+        if wanted == self.samples {
+            return true;
+        }
+        if wanted > 1 && self.pipeline_msaa.is_none() {
+            return false;
+        }
+        self.samples = wanted;
+        let (depth_texture, depth_view) =
+            Self::make_depth_target(&self.device, self.width, self.height, wanted);
+        self.depth_texture = depth_texture;
+        self.depth_view = depth_view;
+        let (msaa_texture, msaa_view) =
+            Self::make_msaa_target(&self.device, self.width, self.height, wanted);
+        self.msaa_texture = msaa_texture;
+        self.msaa_view = msaa_view;
+        true
+    }
+
+    /// The pipelines for the number of samples in use.
+    fn current_pipeline(&self) -> &wgpu::RenderPipeline {
+        match (self.samples > 1, self.pipeline_msaa.as_ref()) {
+            (true, Some(pipeline)) => pipeline,
+            _ => &self.pipeline,
+        }
+    }
+
+    fn current_grid_pipeline(&self) -> &wgpu::RenderPipeline {
+        match (self.samples > 1, self.grid_pipeline_msaa.as_ref()) {
+            (true, Some(pipeline)) => pipeline,
+            _ => &self.grid_pipeline,
+        }
+    }
+
+    /// Draws every object with the UV checker instead of its look: a grid that
+    /// follows the texture coordinates, redder towards the right of the image
+    /// and greener towards the bottom, to see an unwrap at a glance.
+    pub fn set_uv_checker(&mut self, on: bool) {
+        self.uv_checker = on;
+    }
+
+    /// Whether the UV checker is on.
+    pub fn uv_checker(&self) -> bool {
+        self.uv_checker
+    }
+
+    fn current_ground_pipeline(&self) -> &wgpu::RenderPipeline {
+    match (self.samples > 1, self.shadow.ground_pipeline_msaa.as_ref()) {
+            (true, Some(pipeline)) => pipeline,
+            _ => &self.shadow.ground_pipeline,
+        }
+    }
+
+    /// Notes the lights for the shadows (which are planned from them) and
+    /// returns them packed for the shader.
+    fn remember_lights(
+        &self,
+        lights: &[(crate::scene::transform::Transform, crate::scene::light::Light)],
+    ) -> LightsUniform {
+        let packed = lights_uniform(lights);
+        if let Ok(mut stored) = self.shadow_lights.lock() {
+            *stored = packed;
+        }
+        self.shadows_dirty.store(true, Ordering::Relaxed);
+        packed
+    }
+
+    /// Draws the shadow maps again, into `encoder`, if anything they depend on
+    /// has changed since they were drawn. Orbiting the view changes nothing
+    /// they depend on, so it costs no shadow drawing. With shadows off (the
+    /// World's switch, Low quality, or a renderer without full-size maps) it
+    /// only makes sure the shader sees none.
+    fn draw_shadow_maps(&mut self, encoder: &mut wgpu::CommandEncoder) {
+        if !self.shadows_dirty.swap(false, Ordering::Relaxed) {
+            return;
+        }
+        self.shadows_drawn = false;
+
+        let mut plan: Option<crate::render::shadow::ShadowPlan> = None;
+        if self.shadow_capable && self.world_shadows && self.quality_shadows {
+            let packed = match self.shadow_lights.lock() {
+                Ok(stored) => *stored,
+                Err(_) => bytemuck::Zeroable::zeroed(),
+            };
+            let lights = lights_for_shadows(&packed);
+            let boxes: Vec<(glam::Vec3, glam::Vec3)> = (0..self.objects.len())
+                .filter(|&index| {
+                    self.objects[index].casts_shadow && self.objects[index].num_indices > 0
+                })
+                .filter_map(|index| self.object_bounds(index))
+                .collect();
+            plan = crate::render::shadow::plan_shadows(&lights, &boxes, self.shadow_settings);
+        }
+
+        let Some(plan) = plan else {
+            let none: ShadowUniform = bytemuck::Zeroable::zeroed();
+            self.queue
+                .write_buffer(&self.shadow.buffer, 0, bytemuck::bytes_of(&none));
+            return;
+        };
+        self.queue
+            .write_buffer(&self.shadow.buffer, 0, bytemuck::bytes_of(&plan.uniform));
+
+        for layer in &plan.layers {
+            // The shader finds a view by the instance number: the suns' views
+            // first, then the point lights' (see `vs_shadow`).
+            let (view, first_instance) = match layer.target {
+                ShadowTarget::Sun => (self.shadow.sun_layers.get(layer.layer as usize), layer.layer),
+                ShadowTarget::Point => (
+                    self.shadow.point_layers.get(layer.layer as usize),
+                    MAX_SUN_SHADOWS as u32 + layer.layer,
+                ),
+            };
+            let Some(view) = view else {
+                continue;
+            };
+            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("husk_shadow_pass"),
+                color_attachments: &[],
+                depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                    view,
+                    depth_ops: Some(wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(1.0),
+                        store: wgpu::StoreOp::Store,
+                    }),
+                    stencil_ops: None,
+                }),
+                timestamp_writes: None,
+                occlusion_query_set: None,
+            });
+            pass.set_pipeline(&self.shadow.pipeline);
+            pass.set_bind_group(2, &self.lights_bind_group, &[]);
+            pass.set_bind_group(3, &self.shadow.pass_bind_group, &[]);
+            for object in &self.objects {
+                if !object.casts_shadow || object.num_indices == 0 {
+                    continue;
+                }
+                pass.set_bind_group(0, &object.bind_group, &[]);
+                pass.set_bind_group(1, &object.bone_bind_group, &[]);
+                pass.set_vertex_buffer(0, object.vertex_buffer.slice(..));
+                pass.set_index_buffer(object.index_buffer.slice(..), wgpu::IndexFormat::Uint32);
+                pass.draw_indexed(0..object.num_indices, 0, first_instance..first_instance + 1);
+            }
+        }
+        self.shadows_drawn = true;
+    }
+
+    fn current_background_pipeline(&self) -> &wgpu::RenderPipeline {
+        match (self.samples > 1, self.background_pipeline_msaa.as_ref()) {
+            (true, Some(pipeline)) => pipeline,
+            _ => &self.background_pipeline,
+        }
+    }
 
     pub fn frame_ptr(&self) -> *const u8 {
+
         frame_address(&self.last_frame)
     }
 
@@ -1784,17 +2546,20 @@ pub fn update_vertex_weights(&self, weights: &[crate::rig::skinning::VertexWeigh
         let Some(object) = self.objects.get(index) else {
             return;
         };
+        self.shadows_dirty.store(true, Ordering::Relaxed);
         let updated: Vec<Vertex> = object
             .mesh_data
             .positions
             .iter()
             .zip(object.mesh_data.normals.iter())
             .zip(weights.iter())
-            .map(|((position, normal), w)| Vertex {
-                position: *position,
+             .enumerate()
+            .map(|(index, ((position, normal), w))| Vertex {
+            position: *position,
                 normal: *normal,
                 joint_indices: w.joint_indices,
                 weights: w.weights,
+                uv: object.mesh_data.uv_at(index),
             })
             .collect();
 
@@ -1807,6 +2572,7 @@ pub fn update_vertex_weights(&self, weights: &[crate::rig::skinning::VertexWeigh
     /// Object `active` becomes the one the tools act on.
     pub fn rebuild_objects(&mut self, states: Vec<crate::scene::DrawState>, active: usize) {
         self.objects.clear();
+        self.shadows_dirty.store(true, Ordering::Relaxed);
         for state in states {
             let mesh = state.mesh.unwrap_or_default();
             let colour = state.material.base_color;
@@ -1820,6 +2586,7 @@ pub fn update_vertex_weights(&self, weights: &[crate::rig::skinning::VertexWeigh
             );
             object.material = state.material.shader_values();
             object.preserve_volume = state.preserve_volume;
+            object.casts_shadow = state.casts_shadow;
             self.objects.push(object);
             let index = self.objects.len() - 1;
             if let Some(weights) = &state.weights {
@@ -1832,8 +2599,9 @@ pub fn update_vertex_weights(&self, weights: &[crate::rig::skinning::VertexWeigh
         self.active_object = active.min(self.objects.len().saturating_sub(1));
     }
 
-    pub fn set_object_bone_matrices(&self, index: usize, matrices: &[glam::Mat4]) {
-        let Some(object) = self.objects.get(index) else {
+pub fn set_object_bone_matrices(&self, index: usize, matrices: &[glam::Mat4]) {
+        self.shadows_dirty.store(true, Ordering::Relaxed);
+    let Some(object) = self.objects.get(index) else {
             return;
         };
         let mut data: Vec<[[f32; 4]; 4]> = matrices.iter().map(|m| m.to_cols_array_2d()).collect();
@@ -1851,6 +2619,7 @@ pub fn update_vertex_weights(&self, weights: &[crate::rig::skinning::VertexWeigh
         match self.objects.get_mut(index) {
             Some(object) => {
                 object.preserve_volume = enabled;
+                self.shadows_dirty.store(true, Ordering::Relaxed);
                 true
             }
             None => false,
@@ -1864,7 +2633,8 @@ pub fn update_vertex_weights(&self, weights: &[crate::rig::skinning::VertexWeigh
     }
 
     pub fn set_bone_matrices(&self, matrices: &[glam::Mat4]) {
-        self.queue.write_buffer(
+        self.shadows_dirty.store(true, Ordering::Relaxed);
+       self.queue.write_buffer(
             &self.objects[self.active_object].bone_dual_quats_buffer,
             0,
             bytemuck::cast_slice(&dual_quat_data(matrices)),
@@ -1881,6 +2651,12 @@ pub fn update_vertex_weights(&self, weights: &[crate::rig::skinning::VertexWeigh
     pub fn set_world(&mut self, world: &crate::scene::world::World) {
         self.background_top = world.background_top;
         self.gradient_on = world.gradient;
+        self.world_shadows = world.shadows;
+        self.shadow_settings = ShadowSettings {
+            darkness: world.shadow_darkness,
+            softness: world.shadow_softness,
+        };
+        self.shadows_dirty.store(true, Ordering::Relaxed);
         self.clear_color = wgpu::Color {
         r: world.background[0] as f64,
             g: world.background[1] as f64,
@@ -1905,7 +2681,7 @@ pub fn update_vertex_weights(&self, weights: &[crate::rig::skinning::VertexWeigh
         self.queue.write_buffer(
             &self.lights_buffer,
             0,
-            bytemuck::bytes_of(&lights_uniform(lights)),
+            bytemuck::bytes_of(&self.remember_lights(lights)),
         );
     }
 
@@ -2177,6 +2953,7 @@ pub fn update_vertex_weights(&self, weights: &[crate::rig::skinning::VertexWeigh
             return false;
         }
         self.objects.remove(index);
+        self.shadows_dirty.store(true, Ordering::Relaxed);
         self.active_object = crate::scene::active_after_removal(self.active_object, index);
         true
     }
@@ -2188,6 +2965,7 @@ pub fn update_vertex_weights(&self, weights: &[crate::rig::skinning::VertexWeigh
         match self.objects.get_mut(index) {
             Some(object) => {
                 object.model = model;
+                self.shadows_dirty.store(true, Ordering::Relaxed);
                 true
             }
             None => false,
@@ -2507,6 +3285,40 @@ mod tests {
         assert_eq!(packed.top, [0.1, 0.2, 0.3, 1.0]);
         assert_eq!(packed.bottom, [0.4, 0.5, 0.6, 1.0]);
         assert_eq!(packed.span, [10.0, 200.0, 0.0, 0.0]);
+    }
+
+    #[test]
+    fn the_shadow_plan_gets_the_same_lights_the_shader_shines() {
+        let mut sun_transform = Transform::default();
+        sun_transform.rotation = glam::Quat::from_rotation_y(90f32.to_radians());
+        let mut lamp_transform = Transform::default();
+        lamp_transform.translation = glam::Vec3::new(1.0, 2.0, 3.0);
+        let sun = Light {
+            kind: LightKind::Sun,
+            color: [1.0, 0.5, 0.25],
+            intensity: 2.0,
+        };
+        let lamp = Light {
+            kind: LightKind::Point,
+            color: [1.0, 1.0, 1.0],
+            intensity: 0.0,
+        };
+        let lights = vec![(sun_transform, sun), (lamp_transform, lamp)];
+        let rebuilt = lights_for_shadows(&lights_uniform(&lights));
+        assert_eq!(rebuilt.len(), 2);
+        // The sun shines the same way.
+        let want = crate::scene::light::shine_direction(&lights[0].0);
+        let got = crate::scene::light::shine_direction(&rebuilt[0].0);
+        assert!((want - got).length() < 1e-5);
+        assert!(matches!(rebuilt[0].1.kind, LightKind::Sun));
+        // The lamp is where it was, and one that gives no light still gives none.
+        assert!(matches!(rebuilt[1].1.kind, LightKind::Point));
+        assert_eq!(rebuilt[1].0.translation, glam::Vec3::new(1.0, 2.0, 3.0));
+        assert!(rebuilt[0].1.intensity > 0.0 && rebuilt[1].1.intensity <= 0.0);
+        // So only the sun casts a shadow.
+        let casters = crate::render::shadow::pick_casters(&rebuilt);
+        assert_eq!(casters.suns, vec![0]);
+        assert!(casters.points.is_empty());
     }
 
     #[test]

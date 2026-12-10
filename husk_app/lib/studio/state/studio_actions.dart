@@ -440,15 +440,19 @@ void setBoneParent(BuildContext context, int child, int parent, int bone) =>
 
   // View
 
-void toggleMaximize() => studio.toggleViewportMaximized();
+  void toggleMaximize() => studio.toggleViewportMaximized();
 
   void toggleToolPanel() => studio.toggleToolsCollapsed();
 
-void toggleSidePanel() => studio.toggleSidePanelCollapsed();
+  void toggleSidePanel() => studio.toggleSidePanelCollapsed();
 
   void setLowQuality() => studio.setQuality(ViewportQuality.low);
 
   void setNormalQuality() => studio.setQuality(ViewportQuality.normal);
+
+  /// View > UV checker: shows every object with a grid that follows its
+  /// texture coordinates, to check an unwrap at a glance.
+  void toggleUvChecker() => studio.toggleUvChecker();
   // Help
 
   bool _shortcutsOpen = false;

@@ -5,18 +5,12 @@ use glam::Vec3;
 /// objects; the first ones in the list are the ones that shine.
 pub const MAX_LIGHTS: usize = 8;
 
-/// What kind of light this is. A sun shines the same everywhere from one
-/// direction; a point light shines in every direction from where it sits
-/// and fades with the square of the distance.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum LightKind {
     Sun,
     Point,
 }
 
-/// A light's own settings. Where it sits (point) or which way it shines
-/// (sun) comes from its object's transform: it shines along its own
-/// negative Z axis, like a camera looks.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Light {
     pub kind: LightKind,

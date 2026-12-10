@@ -239,6 +239,7 @@ fn quat_bytes(values: &[Quat]) -> Vec<u8> {
 struct Geometry {
     positions: usize,
     normals: Option<usize>,
+    uvs: Option<usize>,
     indices: usize,
 }
 
@@ -297,6 +298,25 @@ fn add_geometry(buffers: &mut Buffers, mesh: &MeshData) -> Result<Geometry, Stri
         None
     };
 
+    // Texture coordinates are left out when they do not match the points.
+    let uvs_fit = mesh.uvs.len() == vertex_count
+        && mesh
+            .uvs
+            .iter()
+            .all(|uv| uv[0].is_finite() && uv[1].is_finite());
+    let uvs = if uvs_fit {
+        let mut bytes = Vec::with_capacity(vertex_count * 8);
+        for uv in &mesh.uvs {
+            for part in uv {
+                bytes.extend_from_slice(&part.to_le_bytes());
+            }
+        }
+        let view = buffers.view(&bytes, Some(ARRAY_BUFFER));
+        Some(buffers.accessor(view, FLOAT, vertex_count, "VEC2", None, None))
+    } else {
+        None
+    };
+
     let mut bytes = Vec::with_capacity(mesh.indices.len() * 4);
     for index in &mesh.indices {
         bytes.extend_from_slice(&index.to_le_bytes());
@@ -305,6 +325,7 @@ fn add_geometry(buffers: &mut Buffers, mesh: &MeshData) -> Result<Geometry, Stri
     let indices = buffers.accessor(view, UNSIGNED_INT, mesh.indices.len(), "SCALAR", None, None);
 
     Ok(Geometry {
+        uvs,
         positions,
         normals,
         indices,
@@ -694,6 +715,9 @@ pub fn scene_to_glb(scene: &Scene) -> Result<GlbExport, String> {
                 let mut attributes = json!({ "POSITION": geo.positions });
                 if let Some(normals) = geo.normals {
                     attributes["NORMAL"] = json!(normals);
+                }
+                if let Some(uvs) = geo.uvs {
+                    attributes["TEXCOORD_0"] = json!(uvs);
                 }
 
                 // The skin. glTF skins in world space and ignores the transform
@@ -1481,6 +1505,38 @@ mod tests {
         assert_eq!(document.animations().count(), 1);
         assert_eq!(document.meshes().count(), 1);
         assert!(!buffers.is_empty());
+    }
+
+    #[test]
+    fn texture_coordinates_are_written_and_read_back() {
+        let mut mesh = MeshData::default();
+        mesh.positions = vec![[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]];
+        mesh.normals = vec![[0.0, 0.0, 1.0]; 3];
+        mesh.uvs = vec![[0.0, 0.0], [1.0, 0.0], [0.0, 1.0]];
+        mesh.indices = vec![0, 1, 2];
+        let mut scene = Scene::default();
+        scene.push_object(Object {
+            name: String::from("Tri"),
+            mesh: Some(std::sync::Arc::new(mesh)),
+            ..Object::default()
+        });
+        let exported = scene_to_glb(&scene).expect("the scene exports");
+        let (document, buffers, _) =
+            gltf::import_slice(&exported.bytes).expect("the glTF crate reads the file");
+        let primitive = document
+            .meshes()
+            .next()
+            .unwrap()
+            .primitives()
+            .next()
+            .unwrap();
+        let reader = primitive.reader(|buffer| Some(&buffers[buffer.index()]));
+        let uvs: Vec<[f32; 2]> = reader
+            .read_tex_coords(0)
+            .expect("the file has texture coordinates")
+            .into_f32()
+            .collect();
+        assert_eq!(uvs, vec![[0.0, 0.0], [1.0, 0.0], [0.0, 1.0]]);
     }
 
     #[test]

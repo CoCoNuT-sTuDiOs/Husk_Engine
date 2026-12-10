@@ -9,6 +9,7 @@ pub fn plane(size: f32) -> MeshData {
         positions: vec![[-h, 0.0, -h], [-h, 0.0, h], [h, 0.0, -h], [h, 0.0, h]],
         normals: vec![[0.0, 1.0, 0.0]; 4],
         indices: vec![0, 1, 2, 1, 3, 2],
+        uvs: vec![[0.0, 0.0], [0.0, 1.0], [1.0, 0.0], [1.0, 1.0]],
     }
 }
 
@@ -35,7 +36,17 @@ pub fn capsule(radius: f32, cylinder_height: f32, segments: u32, rings: u32) -> 
                     theta.sin() * phi.sin(),
                 ];
                 mesh.positions
-                    .push([radius * n[0], centre_y + radius * n[1], radius * n[2]]);
+                .push([radius * n[0], centre_y + radius * n[1], radius * n[2]]);
+                // Down the image by how far along the capsule's outline the row is.
+                let along = if hemisphere == 0 {
+                    radius * t
+                } else {
+                    FRAC_PI_2 * radius + cylinder_height + radius * t
+                };
+                mesh.uvs.push([
+                    1.0 - s as f32 / segments as f32,
+                    along / (PI * radius + cylinder_height).max(1e-6),
+                ]);
                 mesh.normals.push(n);
             }
         }
@@ -72,7 +83,11 @@ pub fn torus(
             let n = [v.cos() * u.cos(), v.sin(), v.cos() * u.sin()];
             let ring = major_radius + minor_radius * v.cos();
             mesh.positions
-                .push([ring * u.cos(), minor_radius * v.sin(), ring * u.sin()]);
+            .push([ring * u.cos(), minor_radius * v.sin(), ring * u.sin()]);
+            mesh.uvs.push([
+                i as f32 / major_segments as f32,
+                j as f32 / minor_segments as f32,
+            ]);
             mesh.normals.push(n);
         }
     }
@@ -108,7 +123,8 @@ pub fn sphere(radius: f32, segments: u32, rings: u32) -> MeshData {
                 theta.sin() * phi.sin(),
             ];
             mesh.positions
-                .push([radius * n[0], radius * n[1], radius * n[2]]);
+            .push([radius * n[0], radius * n[1], radius * n[2]]);
+            mesh.uvs.push([1.0 - s as f32 / segments as f32, step as f32 / rings as f32]);
             mesh.normals.push(n);
         }
     }
@@ -145,6 +161,7 @@ fn push_flat_triangle(
     for point in [a, b, c] {
         mesh.positions.push(point.to_array());
         mesh.normals.push(normal.to_array());
+        mesh.uvs.push([0.0, 0.0]);
     }
     mesh.indices.extend_from_slice(&[base, base + 1, base + 2]);
 }
@@ -167,10 +184,19 @@ fn push_disc(mesh: &mut MeshData, radius: f32, y: f32, segments: u32, up: bool) 
     let normal = if up { [0.0, 1.0, 0.0] } else { [0.0, -1.0, 0.0] };
     let centre = mesh.positions.len() as u32;
     mesh.positions.push([0.0, y, 0.0]);
+    mesh.uvs.push([0.5, 0.5]);
     mesh.normals.push(normal);
     for s in 0..=segments {
         let phi = s as f32 / segments as f32 * TAU;
         mesh.positions.push([radius * phi.cos(), y, radius * phi.sin()]);
+        mesh.uvs.push([
+            0.5 + 0.5 * phi.cos(),
+            if up {
+                0.5 + 0.5 * phi.sin()
+            } else {
+                0.5 - 0.5 * phi.sin()
+            },
+        ]);
         mesh.normals.push(normal);
     }
     for s in 0..segments {
@@ -204,6 +230,8 @@ pub fn cylinder(radius: f32, height: f32, segments: u32) -> MeshData {
         let normal = [c, 0.0, sn];
         mesh.positions.push([radius * c, -half, radius * sn]);
         mesh.normals.push(normal);
+        mesh.uvs.push([1.0 - s as f32 / segments as f32, 1.0]);
+        mesh.uvs.push([1.0 - s as f32 / segments as f32, 0.0]);
         mesh.positions.push([radius * c, half, radius * sn]);
         mesh.normals.push(normal);
     }
@@ -235,6 +263,9 @@ pub fn cone(radius: f32, height: f32, segments: u32) -> MeshData {
             .to_array();
         mesh.positions.push([radius * c, -half, radius * sn]);
         mesh.normals.push(normal);
+        mesh.uvs.push([1.0 - s as f32 / segments as f32, 1.0]);
+        // The tip is in the middle of its slice, so the image is not skewed.
+        mesh.uvs.push([(1.0 - (s as f32 + 0.5) / segments as f32).max(0.0), 0.0]);
         mesh.positions.push([0.0, half, 0.0]);
         mesh.normals.push(normal);
     }
@@ -414,6 +445,13 @@ mod tests {
 
     fn assert_well_formed(mesh: &MeshData) {
         assert_eq!(mesh.positions.len(), mesh.normals.len());
+        assert_eq!(mesh.positions.len(), mesh.uvs.len());
+        for uv in &mesh.uvs {
+            assert!(
+                (-1e-4..=1.0001).contains(&uv[0]) && (-1e-4..=1.0001).contains(&uv[1]),
+                "texture coordinate {uv:?} is outside the image"
+            );
+        }
         assert_eq!(mesh.indices.len() % 3, 0);
         for &index in &mesh.indices {
             assert!((index as usize) < mesh.positions.len(), "index out of range");
@@ -421,6 +459,49 @@ mod tests {
         for n in &mesh.normals {
             let length = Vec3::from(*n).length();
             assert!((length - 1.0).abs() < 1e-4, "normal length {length}");
+        }
+    }
+
+/// Every real triangle shows its image the right way round: seen from
+    /// outside, with u going right and v going down the image, the picture
+    /// reads normally and is not mirrored.
+    fn assert_unmirrored_uvs(mesh: &MeshData) {
+        for tri in mesh.indices.chunks(3) {
+            let p: Vec<Vec3> = tri
+                .iter()
+                .map(|&i| Vec3::from(mesh.positions[i as usize]))
+                .collect();
+            let t: Vec<glam::Vec2> = tri
+                .iter()
+                .map(|&i| glam::Vec2::from(mesh.uvs[i as usize]))
+                .collect();
+            let n: Vec3 = tri
+                .iter()
+                .map(|&i| Vec3::from(mesh.normals[i as usize]))
+                .sum();
+            let (e1, e2) = (p[1] - p[0], p[2] - p[0]);
+            let (d1, d2) = (t[1] - t[0], t[2] - t[0]);
+            let det = d1.x * d2.y - d2.x * d1.y;
+            if e1.cross(e2).length() < 1e-6 || det.abs() < 1e-9 {
+                continue; // a sliver at a pole, or no area in the image
+            }
+            // How the surface moves for a step along the image's u and v.
+            let along_u = (e1 * d2.y - e2 * d1.y) / det;
+            let along_v = (e2 * d1.x - e1 * d2.x) / det;
+            // v runs down the image, so the image's up is the other way.
+            let up = -along_v;
+            assert!(
+                along_u.cross(up).dot(n) > 0.0,
+                "triangle {tri:?} shows its image mirrored"
+            );
+        }
+    }
+
+    #[test]
+    fn every_shape_shows_an_image_the_right_way_round() {
+        for name in SHAPE_NAMES {
+            let mesh = by_name(name).unwrap_or_else(|| panic!("{name} not found"));
+            assert_unmirrored_uvs(&mesh);
         }
     }
 

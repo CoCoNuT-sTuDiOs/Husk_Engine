@@ -195,6 +195,9 @@ class _WorldSection extends StatelessWidget {
       bool? gradient,
       double? ambient,
       double? reflections,
+      bool? shadows,
+      double? shadowDarkness,
+      double? shadowSoftness,
     }) {
       studio.setWorld(
         WorldSettings(
@@ -203,6 +206,9 @@ class _WorldSection extends StatelessWidget {
           reflections: reflections ?? world.reflections,
           backgroundTop: backgroundTop ?? world.backgroundTop,
           gradient: gradient ?? world.gradient,
+          shadows: shadows ?? world.shadows,
+          shadowDarkness: shadowDarkness ?? world.shadowDarkness,
+          shadowSoftness: shadowSoftness ?? world.shadowSoftness,
         ),
       );
     }
@@ -356,6 +362,30 @@ class _WorldSection extends StatelessWidget {
         ],
         strength('Ambient', world.ambient, (v) => change(ambient: v)),
         strength('Reflections', world.reflections, (v) => change(reflections: v)),
+        const SizedBox(height: 6),
+        Row(
+          children: [
+            const Expanded(
+              child: Text('Shadows', style: TextStyle(fontSize: 13)),
+            ),
+            Switch(
+              value: world.shadows,
+              onChanged: (on) => change(shadows: on),
+            ),
+          ],
+        ),
+        if (world.shadows) ...[
+          _LabelledSlider(
+            label: 'Darkness',
+            value: world.shadowDarkness,
+            onChanged: (v) => change(shadowDarkness: v),
+          ),
+          _LabelledSlider(
+            label: 'Softness',
+            value: (world.shadowSoftness - 0.5) / 3.5,
+            onChanged: (v) => change(shadowSoftness: 0.5 + v * 3.5),
+          ),
+        ],
       ],
     );
   }

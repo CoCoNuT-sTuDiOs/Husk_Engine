@@ -118,7 +118,17 @@ final Set<String> _seenHints = <String>{};
 
   void setQuality(ViewportQuality quality) {
     if (_quality == quality) return;
-    _quality = quality;
+        _quality = quality;
+    rust.setRenderQuality(high: quality == ViewportQuality.normal);
+    notifyListeners();
+  }
+
+/// Whether every object is drawn with the UV checker (View > UV checker).
+  /// Working state: it is not saved in the project.
+  bool get uvChecker => rust.uvChecker();
+
+  void toggleUvChecker() {
+    rust.setUvChecker(enabled: !rust.uvChecker());
     notifyListeners();
   }
 

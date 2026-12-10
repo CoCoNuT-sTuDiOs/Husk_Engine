@@ -735,6 +735,35 @@ renderer.screen_to_view_plane(x as f32, y as f32, space.point_to_world(root_posi
     true
 }
 
+/// Switches the viewport between Normal quality (`high` on: anti-aliasing) and
+/// Low quality (off). Later this also switches shadows. Returns whether the
+/// viewport is in the asked state now.
+#[flutter_rust_bridge::frb(sync)]
+pub fn set_render_quality(high: bool) -> bool {
+    crate::platform::ffi::with_active_renderer_mut(|renderer| renderer.set_high_quality(high))
+        .unwrap_or(false)
+}
+
+/// Draws every object with the UV checker (a grid that follows the texture
+/// coordinates, redder towards the right of the image and greener towards the
+/// bottom) instead of its look, or with its normal look. Returns whether the
+/// checker is on now.
+#[flutter_rust_bridge::frb(sync)]
+pub fn set_uv_checker(enabled: bool) -> bool {
+    crate::platform::ffi::with_active_renderer_mut(|renderer| {
+        renderer.set_uv_checker(enabled);
+        renderer.uv_checker()
+    })
+    .unwrap_or(false)
+}
+
+/// Whether the viewport is drawing the UV checker.
+#[flutter_rust_bridge::frb(sync)]
+pub fn uv_checker() -> bool {
+    crate::platform::ffi::with_active_renderer(|renderer| renderer.uv_checker())
+        .unwrap_or(false)
+}
+
 /// Zooms the camera: a factor above 1 moves it away, below 1 closer.
 #[flutter_rust_bridge::frb(sync)]
 pub fn zoom_camera(factor: f64) {
@@ -2259,6 +2288,12 @@ pub struct WorldSettings {
     /// background colour is then the one at the bottom.
     pub background_top: (f32, f32, f32),
     pub gradient: bool,
+    /// Whether objects cast shadows (sun and point lights).
+    pub shadows: bool,
+    /// How much of the light a shadow hides, 0 to 1.
+    pub shadow_darkness: f32,
+    /// How soft the edge of a shadow is, 0.5 (sharp) to 4 (soft).
+    pub shadow_softness: f32,
 }
 
 /// The scene's world.
@@ -2275,6 +2310,9 @@ pub fn world_settings() -> WorldSettings {
             world.background_top[2],
         ),
         gradient: world.gradient,
+        shadows: world.shadows,
+        shadow_darkness: world.shadow_darkness,
+        shadow_softness: world.shadow_softness,
     }
 }
 
@@ -2293,6 +2331,9 @@ pub fn set_world_settings(settings: WorldSettings) -> bool {
     if !values.iter().all(|value| value.is_finite()) {
         return false;
     }
+    if !(settings.shadow_darkness.is_finite() && settings.shadow_softness.is_finite()) {
+        return false;
+    }
     let top = settings.background_top;
     if !(top.0.is_finite() && top.1.is_finite() && top.2.is_finite()) {
         return false;
@@ -2303,6 +2344,9 @@ pub fn set_world_settings(settings: WorldSettings) -> bool {
         reflections: settings.reflections,
         background_top: [top.0, top.1, top.2],
         gradient: settings.gradient,
+        shadows: settings.shadows,
+        shadow_darkness: settings.shadow_darkness,
+        shadow_softness: settings.shadow_softness,
     }
     .clamped();
     crate::scene::set_world(world);

@@ -299,6 +299,17 @@ class StudioTopBar extends StatelessWidget {
                         ),
                         const Divider(height: 8),
                         MenuItemButton(
+                          leadingIcon: SizedBox(
+                            width: 16,
+                            child: actions.studio.uvChecker
+                                ? const Icon(Icons.check, size: 16)
+                                : null,
+                          ),
+                          onPressed: actions.toggleUvChecker,
+                          child: const Text('UV checker'),
+                        ),
+                        const Divider(height: 8),
+                        MenuItemButton(
                           trailingIcon: _shortcut('5'),
                           onPressed: actions.toggleOrthographic,
                           child: Text(

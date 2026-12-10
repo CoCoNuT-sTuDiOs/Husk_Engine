@@ -257,9 +257,18 @@ pub fn rigged_mesh_from_gltf(
                 weights.push(remap_vertex_weights(vertex_joints, vertex_weights, &remap)?);
             }
 
+            let mut uvs: Vec<[f32; 2]> = match reader.read_tex_coords(0) {
+                Some(coordinates) => coordinates.into_f32().collect(),
+                None => Vec::new(),
+            };
+            if uvs.len() != positions.len() {
+                uvs = vec![[0.0, 0.0]; positions.len()];
+            }
+
             let index_offset = mesh.positions.len() as u32;
             mesh.positions.extend(positions);
             mesh.normals.extend(normals);
+            mesh.uvs.extend(uvs);
             mesh.indices
                 .extend(indices.into_iter().map(|i| i + index_offset));
         }
@@ -480,11 +489,22 @@ pub fn mesh_from_gltf(
                 .into_u32()
                 .collect();
 
+                // The file's texture coordinates; none (or the wrong number) reads as
+            // (0, 0), so the points still line up.
+            let mut uvs: Vec<[f32; 2]> = match reader.read_tex_coords(0) {
+                Some(coordinates) => coordinates.into_f32().collect(),
+                None => Vec::new(),
+            };
+            if uvs.len() != positions.len() {
+                uvs = vec![[0.0, 0.0]; positions.len()];
+            }
+
             let (positions, normals, indices) = place_geometry(positions, normals, indices, world);
-            let index_offset = combined.positions.len() as u32;
+                let index_offset = combined.positions.len() as u32;
 
             combined.positions.extend(positions);
             combined.normals.extend(normals);
+            combined.uvs.extend(uvs);
             combined
                 .indices
                 .extend(indices.into_iter().map(|i| i + index_offset));
@@ -595,7 +615,9 @@ mod tests {
             r#""scene":0,"scenes":[{"nodes":[0,1]}],"nodes":[{"mesh":0},{"mesh":0,"translation":[5.0,0.0,0.0]}]"#,
         )
         .unwrap();
-        assert_eq!(mesh.positions.len(), 6);
+    assert_eq!(mesh.positions.len(), 6);
+        // The file has no texture coordinates, so every point reads (0, 0).
+        assert_eq!(mesh.uvs.len(), 6);
         assert_eq!(mesh.triangle_count(), 2);
         // One copy sits at the origin and the other 5 along X, in either order.
         let mut starts = [mesh.positions[0][0], mesh.positions[3][0]];
@@ -614,6 +636,26 @@ mod tests {
         )
         .unwrap();
         assert_eq!(mesh.triangle_count(), 2);
+    }
+
+    #[test]
+    fn texture_coordinates_are_read_and_stay_with_their_vertices() {
+        // The same triangle, with a fourth accessor holding its texture
+        // coordinates after the indices (padded to a multiple of 4 bytes).
+        let middle = r#""scene":0,"scenes":[{"nodes":[0,1]}],"nodes":[{"mesh":0},{"mesh":0,"translation":[5.0,0.0,0.0]}]"#;
+        let end = r#","meshes":[{"primitives":[{"attributes":{"POSITION":0,"NORMAL":1,"TEXCOORD_0":3},"indices":2}]}],"accessors":[{"bufferView":0,"componentType":5126,"count":3,"type":"VEC3","min":[0.0,0.0,0.0],"max":[1.0,1.0,0.0]},{"bufferView":1,"componentType":5126,"count":3,"type":"VEC3"},{"bufferView":2,"componentType":5123,"count":3,"type":"SCALAR"},{"bufferView":3,"componentType":5126,"count":3,"type":"VEC2"}],"bufferViews":[{"buffer":0,"byteOffset":0,"byteLength":36},{"buffer":0,"byteOffset":36,"byteLength":36},{"buffer":0,"byteOffset":72,"byteLength":6},{"buffer":0,"byteOffset":80,"byteLength":24}],"buffers":[{"uri":"triangle.bin","byteLength":104}]}"#;
+        let json = [FILE_START, middle, end].concat();
+        let file = gltf::Gltf::from_slice(json.as_bytes()).expect("the test glTF should parse");
+        let mut bytes = triangle_buffers().remove(0).0;
+        bytes.extend_from_slice(&[0, 0]);
+        for value in [0.0f32, 0.0, 1.0, 0.0, 0.0, 1.0] {
+            bytes.extend_from_slice(&value.to_le_bytes());
+        }
+        let mesh = mesh_from_gltf(&file.document, &[gltf::buffer::Data(bytes)], 1000).unwrap();
+        let triangle = [[0.0, 0.0], [1.0, 0.0], [0.0, 1.0]];
+        assert_eq!(mesh.uvs.len(), 6);
+        assert_eq!(&mesh.uvs[..3], &triangle);
+        assert_eq!(&mesh.uvs[3..], &triangle);
     }
 
     #[test]

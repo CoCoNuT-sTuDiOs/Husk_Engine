@@ -277,6 +277,22 @@ double? repeatPeriod() => RustLib.instance.api.crateApiSimpleRepeatPeriod();
 bool moveCharacter({required double x, required double y}) =>
     RustLib.instance.api.crateApiSimpleMoveCharacter(x: x, y: y);
 
+/// Switches the viewport between Normal quality (`high` on: anti-aliasing) and
+/// Low quality (off). Later this also switches shadows. Returns whether the
+/// viewport is in the asked state now.
+bool setRenderQuality({required bool high}) =>
+    RustLib.instance.api.crateApiSimpleSetRenderQuality(high: high);
+
+/// Draws every object with the UV checker (a grid that follows the texture
+/// coordinates, redder towards the right of the image and greener towards the
+/// bottom) instead of its look, or with its normal look. Returns whether the
+/// checker is on now.
+bool setUvChecker({required bool enabled}) =>
+    RustLib.instance.api.crateApiSimpleSetUvChecker(enabled: enabled);
+
+/// Whether the viewport is drawing the UV checker.
+bool uvChecker() => RustLib.instance.api.crateApiSimpleUvChecker();
+
 /// Zooms the camera: a factor above 1 moves it away, below 1 closer.
 void zoomCamera({required double factor}) =>
     RustLib.instance.api.crateApiSimpleZoomCamera(factor: factor);
@@ -1111,12 +1127,24 @@ class WorldSettings {
   final (double, double, double) backgroundTop;
   final bool gradient;
 
+  /// Whether objects cast shadows (sun and point lights).
+  final bool shadows;
+
+  /// How much of the light a shadow hides, 0 to 1.
+  final double shadowDarkness;
+
+  /// How soft the edge of a shadow is, 0.5 (sharp) to 4 (soft).
+  final double shadowSoftness;
+
   const WorldSettings({
     required this.background,
     required this.ambient,
     required this.reflections,
     required this.backgroundTop,
     required this.gradient,
+    required this.shadows,
+    required this.shadowDarkness,
+    required this.shadowSoftness,
   });
 
   @override
@@ -1125,7 +1153,10 @@ class WorldSettings {
       ambient.hashCode ^
       reflections.hashCode ^
       backgroundTop.hashCode ^
-      gradient.hashCode;
+      gradient.hashCode ^
+      shadows.hashCode ^
+      shadowDarkness.hashCode ^
+      shadowSoftness.hashCode;
 
   @override
   bool operator ==(Object other) =>
@@ -1136,5 +1167,8 @@ class WorldSettings {
           ambient == other.ambient &&
           reflections == other.reflections &&
           backgroundTop == other.backgroundTop &&
-          gradient == other.gradient;
+          gradient == other.gradient &&
+          shadows == other.shadows &&
+          shadowDarkness == other.shadowDarkness &&
+          shadowSoftness == other.shadowSoftness;
 }

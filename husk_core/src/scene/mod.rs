@@ -264,6 +264,9 @@ pub struct Snapshot {
 
 /// What the renderer needs to draw one object again from scratch.
 pub struct DrawState {
+    /// Whether the object is drawn into the shadow maps: a mesh is, but the
+    /// markers of a camera, a light and a rig are not.
+    pub casts_shadow: bool,
     /// Whether the object's skin is blended with dual quaternions.
     pub preserve_volume: bool,
    pub mesh: Option<std::sync::Arc<crate::geometry::mesh::MeshData>>,
@@ -423,6 +426,7 @@ impl Scene {
                 };
                 DrawState {
                     mesh: object.mesh.clone(),
+                    casts_shadow: matches!(object.kind, ObjectKind::Mesh),
                     model,
                     material: object.material,
                     weights: object.weights.clone(),
@@ -3655,6 +3659,20 @@ fn box_mesh(
         let world = scene.objects[0].skeleton.world_bind_matrices();
         let twin = world[right].transform_point3(glam::Vec3::ZERO);
         assert!((twin - glam::Vec3::new(-2.0, 2.0, 0.0)).length() < 1e-5);
+    }
+
+    #[test]
+    fn only_meshes_cast_shadows_and_the_markers_of_cameras_lights_and_rigs_do_not() {
+        let mut scene = scene_with(4, 0);
+        scene.objects[1].kind = ObjectKind::Camera(camera::Camera::default());
+        scene.objects[2].kind = ObjectKind::Light(light::Light::sun());
+        scene.objects[3].kind = ObjectKind::Rig;
+        let flags: Vec<bool> = scene
+            .draw_states()
+            .iter()
+            .map(|state| state.casts_shadow)
+            .collect();
+        assert_eq!(flags, vec![true, false, false, false]);
     }
 
     #[test]

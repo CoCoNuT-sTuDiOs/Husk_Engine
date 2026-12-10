@@ -4,7 +4,6 @@ import 'package:flutter/foundation.dart';
 import 'package:husk_app/src/rust/api/simple.dart' as rust;
 
 class TimelineController extends ChangeNotifier {
-
   /// The timeline is a fixed 5 seconds for now (Section 11 makes it
   /// adjustable). All times are in seconds.
   static const double length = 5.0;
@@ -52,12 +51,12 @@ class TimelineController extends ChangeNotifier {
     notifyListeners();
   }
 
-  String addKey() {
+  String? addKey() {
     final at = (_time * 100).round() / 100;
-    final count = rust.addKeyframe(time: at);
+    rust.addKeyframe(time: at);
     _refreshKeys();
     notifyListeners();
-    return 'Key set at ${at.toStringAsFixed(2)} s, $count keys in total';
+    return null;
   }
 
   String deleteKey() {
@@ -140,5 +139,4 @@ class TimelineController extends ChangeNotifier {
     _time = 0.0;
     notifyListeners();
   }
-
 }

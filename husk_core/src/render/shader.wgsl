@@ -36,11 +36,38 @@ var<uniform> lights: LightsUniform;
 // strong the studio reflections are.
 @group(3) @binding(0)
 var<uniform> world: vec4<f32>;
+
+// Shadows. This is `ShadowUniform` of shadow.rs, field for field.
+struct ShadowData {
+    // The view-projection matrix of each sun's shadow map.
+    sun_view_proj: array<mat4x4<f32>, 2>,
+    // The six views (+X, -X, +Y, -Y, +Z, -Z) of each point light's shadow.
+    point_view_proj: array<mat4x4<f32>, 12>,
+    // For each light: x is its sun map plus 1 and y its point light map plus
+    // 1, or 0 when it casts no shadow.
+    light_slots: array<vec4<f32>, 8>,
+    // x: how dark a shadow is, y: how soft its edge is (in pixels of the map),
+    // z: the size of one pixel of a sun's map in scene units, w: 1 when there
+    // are shadows.
+    params: vec4<f32>,
+    // x: 1 when the studio's key light casts the shadow, because the scene
+    // has no lights of its own.
+    studio: vec4<f32>,
+};
+@group(3) @binding(1)
+var<uniform> shadow: ShadowData;
+@group(3) @binding(2)
+var sun_shadow_map: texture_depth_2d_array;
+@group(3) @binding(3)
+var point_shadow_map: texture_depth_2d_array;
+@group(3) @binding(4)
+var shadow_sampler: sampler_comparison;
 struct VertexInput {
     @location(0) position: vec3<f32>,
     @location(1) normal: vec3<f32>,
     @location(2) joint_indices: vec4<u32>,
     @location(3) weights: vec4<f32>,
+    @location(4) uv: vec2<f32>,
 };
 
 struct VertexOutput {
@@ -48,6 +75,7 @@ struct VertexOutput {
     @location(0) world_normal: vec3<f32>,
     @location(1) world_position: vec3<f32>,
     @location(2) bone_weight: f32,
+    @location(3) uv: vec2<f32>,
 };
 
 
@@ -137,6 +165,7 @@ fn vs_main(in: VertexInput) -> VertexOutput {
 out.clip_position = scene.view_proj * scene.model * skinned_position;
     out.world_normal = (scene.normal_matrix * skinned_normal).xyz;
     out.world_position = (scene.model * skinned_position).xyz;
+    out.uv = in.uv;
     // How much of the bone being shown (if any) moves this vertex: the sum of
     // the weights of the slots that name that bone.
     let shown = max(i32(round(scene.material.z)) - 1, 0);
@@ -167,6 +196,40 @@ fn fresnel_schlick(cos_theta: f32, f0: vec3<f32>) -> vec3<f32> {
     return f0 + (vec3<f32>(1.0) - f0) * pow(1.0 - cos_theta, 5.0);
 }
 
+// How much light a surface reflects when lit from all around, as a scale and a
+// bias: the reflection is f0 * scale + 1.0 * bias. Blender reads the two
+// numbers from a table made ahead of time; Husk has no such table, so this is
+// Brian Karis's fit of the same two numbers (EnvBRDFApprox, "Physically Based
+// Shading on Mobile", Epic Games, 2014).
+fn env_brdf_approx(n_dot_v: f32, roughness: f32) -> vec2<f32> {
+    let c0 = vec4<f32>(-1.0, -0.0275, -0.572, 0.022);
+    let c1 = vec4<f32>(1.0, 0.0425, 1.04, -0.04);
+    let r = roughness * c0 + c1;
+    let a004 = min(r.x * r.x, exp2(-9.28 * n_dot_v)) * r.x + r.y;
+    return vec2<f32>(-1.0 * 1.04, 1.04) * a004 + r.zw;
+}
+
+// The light that bounces more than once between the bumps of a rough surface,
+// added back as one factor.
+//
+// Ported from Blender (SPDX-FileCopyrightText: 2022-2023 Blender Authors,
+// SPDX-License-Identifier: GPL-2.0-or-later): `F_brdf_multi_scatter` in the
+// EEVEE nodetree library, with f90 = 1. The `max` keeps the fit from giving a
+// negative Ems; it is not in Blender.
+fn multi_scatter_gain(f0: vec3<f32>, n_dot_v: f32, roughness: f32) -> vec3<f32> {
+    let lut = env_brdf_approx(n_dot_v, roughness);
+    let ems = max(1.0 - (lut.x + lut.y), 0.0);
+    let f_avg = f0 + (vec3<f32>(1.0) - f0) / 21.0;
+    return vec3<f32>(1.0) / (vec3<f32>(1.0) - ems * f_avg);
+}
+
+// What fraction of the studio light a surface reflects towards the viewer.
+// Ported from Blender: `F_brdf_multi_scatter` (see above).
+fn env_reflectance(f0: vec3<f32>, n_dot_v: f32, roughness: f32) -> vec3<f32> {
+    let lut = env_brdf_approx(n_dot_v, roughness);
+    return (f0 * lut.x + vec3<f32>(lut.y)) * multi_scatter_gain(f0, n_dot_v, roughness);
+}
+
 // One soft light panel as seen in a direction: 1 inside it, 0 outside, with
 // a soft edge.
 fn softbox(dir: vec3<f32>, centre: vec3<f32>, size: f32, softness: f32) -> f32 {
@@ -181,11 +244,11 @@ fn softbox(dir: vec3<f32>, centre: vec3<f32>, size: f32, softness: f32) -> f32 {
 fn studio_environment(dir: vec3<f32>, roughness: f32) -> vec3<f32> {
     let horizon = vec3<f32>(0.62, 0.64, 0.68);
     let zenith = vec3<f32>(0.95, 0.97, 1.0);
-    let ground = vec3<f32>(0.12, 0.12, 0.13);
+    let ground = vec3<f32>(0.42, 0.42, 0.44);
     var colour = mix(horizon, zenith, smoothstep(0.0, 0.9, dir.y));
-    colour = mix(colour, ground, smoothstep(0.0, 0.45, -dir.y));
+    colour = mix(colour, ground, smoothstep(-0.15, 0.6, -dir.y));
 
-    let softness = mix(0.03, 0.6, roughness * roughness);
+    let softness = mix(0.08, 0.6, roughness * roughness);
     let dimming = 1.0 / (1.0 + 5.0 * softness);
     colour += softbox(dir, vec3<f32>(-0.55, 0.7, 0.45), 0.32, softness)
         * 3.0 * dimming * vec3<f32>(1.0, 0.98, 0.95);
@@ -225,8 +288,7 @@ fn direct_light(
     let k = (roughness + 1.0) * (roughness + 1.0) / 8.0;
     let geometry = geometry_schlick(n_dot_v, k) * geometry_schlick(n_dot_l, k);
     let specular_direct = distribution_ggx(n_dot_h, a) * geometry * fresnel * PI
-        / (4.0 * n_dot_v) * radiance;
-
+        / (4.0 * n_dot_v) * radiance * multi_scatter_gain(f0, n_dot_v, roughness);
     return diffuse_direct + specular_direct;
 }
 
@@ -261,6 +323,296 @@ fn weight_to_rgb(weight: f32) -> vec3<f32> {
     return vec3<f32>(blend, blend * (1.0 - (weight - 0.75) * 4.0), 0.0);
 }
 
+// The standard sRGB curve. A colour picked in the colour boxes is an sRGB
+// colour; lighting is worked out in linear light and converted back for the
+// screen.
+fn srgb_to_linear(c: vec3<f32>) -> vec3<f32> {
+    let low = c / 12.92;
+    let high = pow((c + vec3<f32>(0.055)) / 1.055, vec3<f32>(2.4));
+    return select(high, low, c <= vec3<f32>(0.04045));
+}
+
+// How close to a point light a shadow can start. The same number as
+// POINT_NEAR in shadow.rs.
+const POINT_NEAR: f32 = 0.05;
+
+// Where the studio's main panel is (see `studio_environment`): a scene with
+// no lights of its own is shadowed from there.
+const STUDIO_KEY: vec3<f32> = vec3<f32>(-0.55, 0.7, 0.45);
+
+// How much of a sun's light reaches `position`: 1 when nothing is in the way,
+// 0 in its shadow, and in between along the soft edge. `to_light` points from
+// the surface towards the sun.
+fn sun_light_reaching(
+    slot: u32,
+    position: vec3<f32>,
+    normal: vec3<f32>,
+    to_light: vec3<f32>,
+) -> f32 {
+    // The point is moved off the surface along its normal, further when the
+    // surface turns away from the light, so a surface does not shadow itself.
+    let n_dot_l = clamp(dot(normal, to_light), 0.0, 1.0);
+    let slope = sqrt(max(1.0 - n_dot_l * n_dot_l, 0.0));
+    let shifted = position + normal * shadow.params.z * (1.5 + 2.0 * slope);
+    let clip = shadow.sun_view_proj[slot] * vec4<f32>(shifted, 1.0);
+    let uv = vec2<f32>(clip.x * 0.5 + 0.5, 0.5 - clip.y * 0.5);
+    // Outside the map nothing is known to be in the way.
+    if (uv.x < 0.0 || uv.x > 1.0 || uv.y < 0.0 || uv.y > 1.0 || clip.z > 1.0) {
+        return 1.0;
+    }
+    let depth = clip.z - 0.001;
+    let texel_uv = shadow.params.y / vec2<f32>(textureDimensions(sun_shadow_map));
+    var lit = 0.0;
+    for (var y = -1; y <= 1; y = y + 1) {
+        for (var x = -1; x <= 1; x = x + 1) {
+            let at = uv + vec2<f32>(f32(x), f32(y)) * texel_uv;
+            lit = lit + textureSampleCompareLevel(sun_shadow_map, shadow_sampler, at, slot, depth);
+        }
+    }
+    return lit / 9.0;
+}
+
+// The same for a point light: the view that sees the point is the one whose
+// axis the direction from the light goes along most (the choice
+// `face_for_direction` of shadow.rs makes, with the same tie rule).
+fn point_light_reaching(
+    slot: u32,
+    position: vec3<f32>,
+    normal: vec3<f32>,
+    light_position: vec3<f32>,
+) -> f32 {
+    let to_light = light_position - position;
+    let dist = max(length(to_light), 0.01);
+    let n_dot_l = clamp(dot(normal, to_light / dist), 0.0, 1.0);
+    let slope = sqrt(max(1.0 - n_dot_l * n_dot_l, 0.0));
+    // One pixel of a view, in scene units, at this distance.
+    let texel = 2.0 * dist / f32(textureDimensions(point_shadow_map).x);
+    let shifted = position + normal * texel * (1.5 + 2.0 * slope);
+    let from_light = shifted - light_position;
+    let a = abs(from_light);
+    var face = 4u;
+    if (a.x >= a.y && a.x >= a.z) {
+        face = select(1u, 0u, from_light.x >= 0.0);
+    } else if (a.y >= a.z) {
+        face = select(3u, 2u, from_light.y >= 0.0);
+    } else {
+        face = select(5u, 4u, from_light.z >= 0.0);
+    }
+    let layer = slot * 6u + face;
+    let clip = shadow.point_view_proj[layer] * vec4<f32>(shifted, 1.0);
+    if (clip.w <= 0.0) {
+        return 1.0;
+    }
+    let ndc = clip.xyz / clip.w;
+    let uv = vec2<f32>(ndc.x * 0.5 + 0.5, 0.5 - ndc.y * 0.5);
+    if (uv.x < 0.0 || uv.x > 1.0 || uv.y < 0.0 || uv.y > 1.0 || ndc.z > 1.0) {
+        return 1.0;
+    }
+    // Depth in a perspective view changes by about POINT_NEAR over the
+    // distance squared for every unit of distance.
+    let depth = ndc.z - texel * 2.0 * POINT_NEAR / (dist * dist);
+    let texel_uv = shadow.params.y / f32(textureDimensions(point_shadow_map).x);
+    var lit = 0.0;
+    for (var y = -1; y <= 1; y = y + 1) {
+        for (var x = -1; x <= 1; x = x + 1) {
+            let at = uv + vec2<f32>(f32(x), f32(y)) * texel_uv;
+            lit = lit + textureSampleCompareLevel(point_shadow_map, shadow_sampler, at, layer, depth);
+        }
+    }
+    return lit / 9.0;
+}
+
+// How much of light number `index` of the lights list reaches `position`
+// (see the two functions above). A light that casts no shadow always does.
+fn light_reaching(
+    index: u32,
+    position: vec3<f32>,
+    normal: vec3<f32>,
+    to_light: vec3<f32>,
+    light_position: vec3<f32>,
+) -> f32 {
+    if (shadow.params.w < 0.5) {
+        return 1.0;
+    }
+    let slots = shadow.light_slots[index];
+    if (slots.x > 0.5) {
+        return sun_light_reaching(u32(slots.x) - 1u, position, normal, to_light);
+    }
+    if (slots.y > 0.5) {
+        return point_light_reaching(u32(slots.y) - 1u, position, normal, light_position);
+    }
+    return 1.0;
+}
+
+// What a light's strength is multiplied by at `position`: 1 in the light, and
+// 1 minus the darkness of the shadows in its shadow.
+fn shadow_visibility(
+    index: u32,
+    position: vec3<f32>,
+    normal: vec3<f32>,
+    to_light: vec3<f32>,
+    light_position: vec3<f32>,
+) -> f32 {
+    let reaching = light_reaching(index, position, normal, to_light, light_position);
+    return 1.0 - shadow.params.x * (1.0 - reaching);
+}
+
+// The same for the light that stands in when the scene has none: it is
+// shadowed from the studio's key light.
+fn studio_shadow_visibility(position: vec3<f32>, normal: vec3<f32>) -> f32 {
+    if (shadow.params.w < 0.5 || shadow.studio.x < 0.5) {
+        return 1.0;
+    }
+    let reaching = sun_light_reaching(0u, position, normal, normalize(STUDIO_KEY));
+    return 1.0 - shadow.params.x * (1.0 - reaching);
+}
+
+// How much of its own look a surface keeps at `position` once the shadows
+// are counted: 1 in the light, and 1 minus the darkness in a full shadow. Each
+// light counts by its strength, and by how squarely it faces the surface, so a
+// surface turned away from a light takes no shadow from it. This is the same
+// dimming the ground gets (see `fs_ground`), so a shadow looks the same on the
+// ground and on an object.
+fn surface_shade(position: vec3<f32>, normal: vec3<f32>) -> f32 {
+    if (shadow.params.w < 0.5) {
+        return 1.0;
+    }
+    var shadowed = 0.0;
+    var total_weight = 0.0;
+    if (lights.count.x == 0u) {
+        total_weight = 1.0;
+        if (shadow.studio.x > 0.5) {
+            let l = normalize(STUDIO_KEY);
+            let facing = clamp(dot(normal, l) * 4.0, 0.0, 1.0);
+            shadowed = (1.0 - sun_light_reaching(0u, position, normal, l)) * facing;
+        }
+    } else {
+        for (var i = 0u; i < lights.count.x; i = i + 1u) {
+            let light = lights.items[i];
+            var l = normalize(-light.direction.xyz);
+            var radiance = light.color.rgb;
+            if (light.position.w > 0.5) {
+                let to_light = light.position.xyz - position;
+                let dist = max(length(to_light), 0.1);
+                l = to_light / dist;
+                radiance = radiance / (dist * dist);
+            }
+            let weight = max(radiance.r, max(radiance.g, radiance.b));
+            let facing = clamp(dot(normal, l) * 4.0, 0.0, 1.0);
+            let reaching = light_reaching(i, position, normal, l, light.position.xyz);
+            shadowed = shadowed + weight * (1.0 - reaching) * facing;
+            total_weight = total_weight + weight;
+        }
+    }
+    if (total_weight <= 0.0) {
+        return 1.0;
+    }
+    return 1.0 - shadow.params.x * (shadowed / total_weight);
+}
+
+struct ShadowOutput {
+    @builtin(position) clip_position: vec4<f32>,
+};
+
+// The shadow pass: an object seen from a light, with the same pose as in
+// `vs_main`. The instance number says which map's view to use: the suns'
+// views come first, then the six views of each point light.
+@vertex
+fn vs_shadow(in: VertexInput, @builtin(instance_index) view_index: u32) -> ShadowOutput {
+    let skin_matrix =
+        bone_matrices[in.joint_indices.x] * in.weights.x +
+        bone_matrices[in.joint_indices.y] * in.weights.y +
+        bone_matrices[in.joint_indices.z] * in.weights.z +
+        bone_matrices[in.joint_indices.w] * in.weights.w;
+    var skinned_position = skin_matrix * vec4<f32>(in.position, 1.0);
+    if (scene.material.w > 0.5) {
+        let skin = dual_quat_skin(in.joint_indices, in.weights, in.position, in.normal);
+        skinned_position = vec4<f32>(skin.position, 1.0);
+    }
+    var view_proj = shadow.sun_view_proj[0];
+    if (view_index < 2u) {
+        view_proj = shadow.sun_view_proj[view_index];
+    } else {
+        view_proj = shadow.point_view_proj[min(view_index - 2u, 11u)];
+    }
+    var out: ShadowOutput;
+    out.clip_position = view_proj * scene.model * skinned_position;
+    return out;
+}
+
+struct GroundOutput {
+    @builtin(position) clip_position: vec4<f32>,
+    @location(0) world_position: vec3<f32>,
+};
+
+// The ground that shows shadows: a big square at y = 0, drawn after the
+// objects and before the grid.
+@vertex
+fn vs_ground(@builtin(vertex_index) index: u32) -> GroundOutput {
+    var corners = array<vec2<f32>, 6>(
+        vec2<f32>(-1.0, -1.0),
+        vec2<f32>(1.0, -1.0),
+        vec2<f32>(1.0, 1.0),
+        vec2<f32>(-1.0, -1.0),
+        vec2<f32>(1.0, 1.0),
+        vec2<f32>(-1.0, 1.0),
+    );
+    let corner = corners[index] * 400.0;
+    let world_position = vec3<f32>(corner.x, 0.0, corner.y);
+    var out: GroundOutput;
+    out.clip_position = scene.view_proj * vec4<f32>(world_position, 1.0);
+    out.world_position = world_position;
+    return out;
+}
+
+// Black, as see-through as the ground is lit: where every light reaches it
+// there is nothing to see, and in a full shadow it is as dark as the shadows
+// are. Each light counts by how much light it gives the ground there.
+@fragment
+fn fs_ground(in: GroundOutput) -> @location(0) vec4<f32> {
+    if (shadow.params.w < 0.5) {
+        return vec4<f32>(0.0);
+    }
+    let up = vec3<f32>(0.0, 1.0, 0.0);
+    var lit_weight = 0.0;
+    var total_weight = 0.0;
+    if (lights.count.x == 0u) {
+        total_weight = 1.0;
+        lit_weight = 1.0;
+        if (shadow.studio.x > 0.5) {
+            lit_weight = sun_light_reaching(0u, in.world_position, up, normalize(STUDIO_KEY));
+        }
+    } else {
+        for (var i = 0u; i < lights.count.x; i = i + 1u) {
+            let light = lights.items[i];
+            var l = normalize(-light.direction.xyz);
+            var radiance = light.color.rgb;
+            if (light.position.w > 0.5) {
+                let to_light = light.position.xyz - in.world_position;
+                let dist = max(length(to_light), 0.1);
+                l = to_light / dist;
+                radiance = radiance / (dist * dist);
+            }
+            let weight = max(radiance.r, max(radiance.g, radiance.b)) * max(l.y, 0.0);
+            let reaching = light_reaching(i, in.world_position, up, l, light.position.xyz);
+            lit_weight = lit_weight + weight * reaching;
+            total_weight = total_weight + weight;
+        }
+    }
+    if (total_weight <= 0.0) {
+        return vec4<f32>(0.0);
+    }
+    let visibility = lit_weight / total_weight;
+    return vec4<f32>(0.0, 0.0, 0.0, shadow.params.x * (1.0 - visibility));
+}
+
+fn linear_to_srgb(c: vec3<f32>) -> vec3<f32> {
+    let held = clamp(c, vec3<f32>(0.0), vec3<f32>(1.0));
+    let low = held * 12.92;
+    let high = 1.055 * pow(held, vec3<f32>(1.0 / 2.4)) - vec3<f32>(0.055);
+    return select(high, low, held <= vec3<f32>(0.0031308));
+}
+
 @fragment
 fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
     let n = normalize(in.world_normal);
@@ -275,7 +627,22 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
         return vec4<f32>(max(ramp, vec3<f32>(0.005)) * shade, 1.0);
     }
 
-    let albedo = scene.base_color.rgb;
+    // What shadows leave of the surface's look (see `surface_shade`).
+    let shade_factor = surface_shade(in.world_position, n);
+
+    // The UV checker (material.z is -1): a grid that follows the texture
+    // coordinates, redder towards the right of the image and greener towards
+    // the bottom, so a stretched, turned or mirrored unwrap shows at a glance.
+    // It is shaded only enough to show the shape.
+    if (scene.material.z < -0.5) {
+        let cell = floor(in.uv * 8.0);
+        let odd = abs(cell.x + cell.y - 2.0 * floor((cell.x + cell.y) * 0.5));
+        let tint = vec3<f32>(clamp(in.uv.x, 0.0, 1.0), clamp(in.uv.y, 0.0, 1.0), 0.4);
+        let shade = abs(dot(n, v)) * 0.6 + 0.4;
+        return vec4<f32>(tint * (0.45 + 0.55 * odd) * shade * shade_factor, 1.0);
+    }
+
+    let albedo = srgb_to_linear(scene.base_color.rgb);
     let roughness = clamp(scene.material.x, 0.05, 1.0);
     let metalness = clamp(scene.material.y, 0.0, 1.0);
 
@@ -289,7 +656,9 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
     var direct = vec3<f32>(0.0);
     if (lights.count.x == 0u) {
         let l = normalize(-scene.light_dir.xyz);
-        direct = direct_light(n, v, l, scene.light_color.rgb, albedo, roughness, metalness, f0);
+        let studio_visibility = 1.0;
+        direct = direct_light(n, v, l, scene.light_color.rgb, albedo, roughness, metalness, f0)
+            * studio_visibility;
     } else {
         for (var i = 0u; i < lights.count.x; i = i + 1u) {
             let light = lights.items[i];
@@ -303,7 +672,9 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
                 l = to_light / dist;
                 radiance = radiance / (dist * dist);
             }
-            direct = direct + direct_light(n, v, l, radiance, albedo, roughness, metalness, f0);
+            let visibility = 1.0;
+            direct = direct
+                + direct_light(n, v, l, radiance, albedo, roughness, metalness, f0) * visibility;
         }
     }
 
@@ -313,11 +684,16 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
     let ambient_light = mix(vec3<f32>(0.20, 0.20, 0.22), vec3<f32>(0.55, 0.57, 0.62), sky_amount);
     let diffuse_ambient = albedo * (1.0 - metalness) * ambient_light * 0.6 * world.x;
     let reflected = reflect(-v, n);
-    let environment = studio_environment(reflected, roughness);
-    let f_environment = f0
-        + (max(vec3<f32>(1.0 - roughness), f0) - f0) * pow(1.0 - n_dot_v, 5.0);
+        // A rough surface sees the studio around the way it faces more than the
+    // mirror direction (the "dominant direction" from Frostbite, Lagarde and
+    // de Rousiers, 2014).
+    let smoothness = 1.0 - roughness;
+    let reflect_blend = smoothness * (sqrt(smoothness) + roughness);
+    let look_dir = normalize(mix(n, reflected, reflect_blend));
+    let environment = studio_environment(look_dir, roughness);
+    let f_environment = env_reflectance(f0, n_dot_v, roughness);
     let specular_ambient = environment * f_environment * world.y;
     
     let lit_color = soft_clip(direct + diffuse_ambient + specular_ambient);
-    return vec4<f32>(lit_color, 1.0);
+    return vec4<f32>(linear_to_srgb(lit_color) * shade_factor, 1.0);
 }

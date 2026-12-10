@@ -18,6 +18,12 @@ pub struct World {
     /// Whether the background fades from `background_top` at the top to
     /// `background` at the bottom, instead of being one plain colour.
     pub gradient: bool,
+    /// Whether objects cast shadows (sun and point lights).
+    pub shadows: bool,
+    /// How much of the light a shadow hides: 0 none of it, 1 all of it.
+    pub shadow_darkness: f32,
+    /// How wide the soft edge of a shadow is, from 0.5 (sharp) to 4 (soft).
+    pub shadow_softness: f32,
 }
 
 impl World {
@@ -32,6 +38,9 @@ impl World {
             reflections: self.reflections.clamp(0.0, Self::MAX_STRENGTH),
             background_top: self.background_top.map(|c| c.clamp(0.0, 1.0)),
             gradient: self.gradient,
+            shadows: self.shadows,
+            shadow_darkness: self.shadow_darkness.clamp(0.0, 1.0),
+            shadow_softness: self.shadow_softness.clamp(0.5, 4.0),
         }
     }
 
@@ -51,6 +60,9 @@ impl Default for World {
             background: [0.05, 0.05, 0.08],
             ambient: 1.0,
             reflections: 1.0,
+            shadows: true,
+            shadow_darkness: 0.7,
+            shadow_softness: 1.5,
             background_top: [0.35, 0.50, 0.75],
             gradient: false,
         }
@@ -66,6 +78,9 @@ mod tests {
         let world = World::default();
         assert_eq!(world.background, [0.05, 0.05, 0.08]);
         assert!(!world.gradient);
+        assert!(world.shadows);
+        assert_eq!(world.shadow_darkness, 0.7);
+        assert_eq!(world.shadow_softness, 1.5);
         assert_eq!(world.background_top, [0.35, 0.50, 0.75]);
         assert_eq!(world.shader_values(), [1.0, 1.0, 0.0, 0.0]);
         assert_eq!(world.clamped(), world);
@@ -78,6 +93,9 @@ mod tests {
             ambient: 9.0,
             reflections: -3.0,
             background_top: [2.0, -1.0, 0.25],
+            shadows: true,
+            shadow_darkness: 7.0,
+            shadow_softness: 0.0,
             gradient: true,
         };
         let held = wild.clamped();
@@ -86,6 +104,9 @@ mod tests {
         assert_eq!(held.reflections, 0.0);
         assert_eq!(held.background_top, [1.0, 0.0, 0.25]);
         assert!(held.gradient);
+        assert!(held.shadows);
+        assert_eq!(held.shadow_darkness, 1.0);
+        assert_eq!(held.shadow_softness, 0.5);
     }
 
     #[test]
@@ -94,6 +115,9 @@ mod tests {
             background: [0.0, 0.0, 0.0],
             ambient: 0.25,
             reflections: 1.5,
+            shadows: true,
+            shadow_darkness: 0.7,
+            shadow_softness: 1.5,
             background_top: [0.0, 0.0, 0.0],
             gradient: false,
         };

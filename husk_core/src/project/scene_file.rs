@@ -28,14 +28,18 @@ const MAGIC: &[u8; 4] = b"HUSK";
 const FORMAT_VERSION: u32 = 2;
 
 /// Where a mesh sits in the heavy data: its points (3 numbers each), then its
-/// normals (3 each), then its triangle indices (1 each).
+/// normals (3 each), then its triangle indices (1 each), then, when `has_uvs`
+/// is set, its texture coordinates (2 each).
 #[derive(Serialize, Deserialize, Clone, Copy)]
 struct MeshRef {
     offset: u64,
     vertices: u64,
     indices: u64,
+    /// Whether the texture coordinates follow the indices. Missing in a file
+    /// saved before they existed, which then has none.
+    #[serde(default)]
+    has_uvs: bool,
 }
-
 /// Where a set of skin weights sits in the heavy data: per vertex, four joint
 /// indices then four weights.
 #[derive(Serialize, Deserialize, Clone, Copy)]
@@ -162,6 +166,13 @@ struct WorldData {
     reflections: f32,
     background_top: [f32; 3],
     gradient: bool,
+    /// Missing in a file saved before shadows existed: they are on.
+    #[serde(default = "default_shadows")]
+    shadows: bool,
+    #[serde(default = "default_shadow_darkness")]
+    shadow_darkness: f32,
+    #[serde(default = "default_shadow_softness")]
+    shadow_softness: f32,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -324,7 +335,18 @@ fn write_mesh(blob: &mut Vec<u8>, mesh: &MeshData) -> Result<MeshRef, String> {
     for index in &mesh.indices {
         push_u32(blob, *index);
     }
+    // Texture coordinates go after the indices, when the mesh has one for
+    // every point.
+    let has_uvs = !mesh.positions.is_empty() && mesh.uvs.len() == mesh.positions.len();
+    if has_uvs {
+        for uv in &mesh.uvs {
+            for value in uv {
+                push_f32(blob, *value);
+            }
+        }
+    }
     Ok(MeshRef {
+        has_uvs,
         offset,
         vertices: mesh.positions.len() as u64,
         indices: mesh.indices.len() as u64,
@@ -490,6 +512,9 @@ pub fn write_scene(path: &str, scene: &Scene) -> Result<String, String> {
             reflections: scene.world.reflections,
             background_top: scene.world.background_top,
             gradient: scene.world.gradient,
+            shadows: scene.world.shadows,
+            shadow_darkness: scene.world.shadow_darkness,
+            shadow_softness: scene.world.shadow_softness,
         }),
         output: Some(OutputData {
             width: scene.output.width,
@@ -516,6 +541,18 @@ pub fn write_scene(path: &str, scene: &Scene) -> Result<String, String> {
         format!("Could not write {path}: {e}")
     })?;
     Ok(format!("Saved {} objects to {path}", scene.objects.len()))
+}
+
+fn default_shadows() -> bool {
+    world::World::default().shadows
+}
+
+fn default_shadow_darkness() -> f32 {
+    world::World::default().shadow_darkness
+}
+
+fn default_shadow_softness() -> f32 {
+    world::World::default().shadow_softness
 }
 
 fn damaged() -> String {
@@ -552,6 +589,13 @@ fn read_mesh(blob: &[u8], reference: MeshRef, label: &str) -> Result<MeshData, S
     let length = vertices
         .checked_mul(24)
         .and_then(|points| indices.checked_mul(4).and_then(|tri| points.checked_add(tri)))
+        .and_then(|used| {
+            if reference.has_uvs {
+                vertices.checked_mul(8).and_then(|uvs| used.checked_add(uvs))
+            } else {
+                Some(used)
+            }
+        })
         .ok_or_else(damaged)?;
     let bytes = blob_range(blob, reference.offset, length as u64)?;
 
@@ -577,6 +621,19 @@ fn read_mesh(blob: &[u8], reference: MeshRef, label: &str) -> Result<MeshData, S
     let indices_start = vertices * 6;
     for i in 0..indices {
         mesh.indices.push(u32_at(bytes, indices_start + i));
+    }
+
+    if reference.has_uvs {
+        let uvs_start = indices_start + indices;
+        mesh.uvs.reserve(vertices);
+        for i in 0..vertices {
+            let u = f32_at(bytes, uvs_start + i * 2);
+            let v = f32_at(bytes, uvs_start + i * 2 + 1);
+            mesh.uvs.push([
+                if u.is_finite() { u } else { 0.0 },
+                if v.is_finite() { v } else { 0.0 },
+            ]);
+        }
     }
 
     if mesh.indices.len() % 3 != 0 {
@@ -991,6 +1048,8 @@ fn scene_from_data(data: SceneData, blob: &[u8]) -> Result<Scene, String> {
                 || !finite3(saved.background_top)
                 || !saved.ambient.is_finite()
                 || !saved.reflections.is_finite()
+                || !saved.shadow_darkness.is_finite()
+                || !saved.shadow_softness.is_finite()
             {
                 return Err("The project's world settings are invalid".to_string());
             }
@@ -1000,6 +1059,9 @@ fn scene_from_data(data: SceneData, blob: &[u8]) -> Result<Scene, String> {
                 reflections: saved.reflections,
                 background_top: saved.background_top,
                 gradient: saved.gradient,
+                shadows: saved.shadows,
+                shadow_darkness: saved.shadow_darkness,
+                shadow_softness: saved.shadow_softness,
             }
             .clamped()
         }
@@ -1286,6 +1348,55 @@ mod tests {
         assert!(read_scene(&path).is_err());
 
         std::fs::remove_file(&path).ok();
+    }
+
+    #[test]
+    fn texture_coordinates_are_saved_and_open_the_same() {
+        let path = temp_path("uvs");
+        let mut scene = sample_scene();
+        let mut mesh = triangle();
+        mesh.uvs = vec![[0.0, 0.0], [1.0, 0.0], [0.25, 0.75]];
+        scene.objects[1].mesh = Some(Arc::new(mesh));
+        write_scene(&path, &scene).unwrap();
+        let loaded = read_scene(&path).unwrap();
+        std::fs::remove_file(&path).ok();
+
+        let body = loaded.objects[1].mesh.as_ref().unwrap();
+        assert_eq!(body.uvs, vec![[0.0, 0.0], [1.0, 0.0], [0.25, 0.75]]);
+        assert_eq!(body.positions, triangle().positions);
+        assert_eq!(body.indices, vec![0, 1, 2]);
+        // A mesh that had none opens with none.
+        assert!(loaded.objects[2].mesh.as_ref().unwrap().uvs.is_empty());
+        // A project saved before texture coordinates existed has no flag.
+        let old: MeshRef =
+            serde_json::from_str(r#"{"offset":0,"vertices":3,"indices":3}"#).unwrap();
+        assert!(!old.has_uvs);
+    }
+
+    #[test]
+    fn the_shadow_settings_are_saved_and_open_the_same() {
+        let path = temp_path("shadows");
+        let mut scene = sample_scene();
+        scene.world.shadows = false;
+        scene.world.shadow_darkness = 0.4;
+        scene.world.shadow_softness = 3.0;
+        write_scene(&path, &scene).unwrap();
+        let loaded = read_scene(&path).unwrap();
+        std::fs::remove_file(&path).ok();
+        assert!(!loaded.world.shadows);
+        assert_eq!(loaded.world.shadow_darkness, 0.4);
+        assert_eq!(loaded.world.shadow_softness, 3.0);
+    }
+
+    #[test]
+    fn a_project_saved_before_shadows_existed_opens_with_them_on() {
+        let old: WorldData = serde_json::from_str(
+            r#"{"background":[0.0,0.0,0.0],"ambient":1.0,"reflections":1.0,"background_top":[0.0,0.0,0.0],"gradient":false}"#,
+        )
+        .unwrap();
+        assert!(old.shadows);
+        assert_eq!(old.shadow_darkness, 0.7);
+        assert_eq!(old.shadow_softness, 1.5);
     }
 
     #[test]
