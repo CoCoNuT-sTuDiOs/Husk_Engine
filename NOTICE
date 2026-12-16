@@ -83,11 +83,31 @@ husk_core/src/scene/mod.rs
   Scene::skin_matrices_for: from the space change of get_armature_deform_params
     and armature_vert_task_with_mixer (armature_deform.cc).
 
+husk_core/src/render/shader.wgsl (image textures)
+  The base colour image lookup: from node_tex_image_linear
+    (gpu_shader_material_tex_image.glsl). The mapping of the image (the coordinates
+    times the tiling, plus the offset): from mapping_point
+    (gpu_shader_material_mapping.glsl), without its rotation. Copyright
+    2019-2023 Blender Authors, GPL-2.0-or-later.
+husk_core/src/scene/material.rs
+  Material::tiling and Material::offset are the scale and the location of that
+    same mapping_point.
+
+husk_core/src/render/shader.wgsl (normal maps)
+  perturb_normal: the way the normal map's colour is turned into a direction and
+    combined with the surface (2 * colour - 1, the strength scaling x and y and
+    pulling z towards 1, then x * T + y * B + z * N) is from node_normal_map and
+    color_to_normal_new_shading (the Blender file with node_normal_map).
+    Copyright 2019-2023 Blender Authors, GPL-2.0-or-later. The tangent frame itself
+    is worked out from screen derivatives (Christian Schuler, "Normal Mapping
+    Without Precomputed Tangents", ShaderX5), where Blender uses stored MikkTSpace
+    tangents (BKE_mesh_calc_loop_tangent_ex, mesh_tangent.cc).
+
 THIRD-PARTY LIBRARIES
 
 Husk is built with these libraries, each under its own licence (see each
 project):
-  Rust: wgpu, glam, gltf, serde, serde_json, bytemuck, pollster,
+Rust: wgpu, glam, gltf, image, serde, serde_json, bytemuck, pollster,
     flutter_rust_bridge
   Flutter and Dart: Flutter, file_selector, phosphor_icons
 

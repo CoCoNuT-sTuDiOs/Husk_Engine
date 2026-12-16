@@ -4,6 +4,11 @@ struct SceneUniform {
     normal_matrix: mat4x4<f32>,
     light_dir: vec4<f32>,
     light_color: vec4<f32>,
+    // x, y, z: the emissive colour. w: how strong the normal map is (0 when the
+    // material has none).
+    emission_params: vec4<f32>,
+    // How the base colour image is mapped: x, y tiling, z, w offset.
+    texture_params: vec4<f32>,
     base_color: vec4<f32>,
     material: vec4<f32>,
     camera_pos: vec4<f32>,
@@ -11,6 +16,25 @@ struct SceneUniform {
 @group(0) @binding(0)
 var<uniform> scene: SceneUniform;
 
+// The image on the object's base colour (a 1 by 1 white one when it has none).
+@group(0) @binding(1)
+var albedo_texture: texture_2d<f32>;
+@group(0) @binding(2)
+var albedo_sampler: sampler;
+// The other maps of the material (a 1 by 1 white one when it has none): the normal
+// map, roughness (read from the green channel), metalness (blue), ambient
+// occlusion (red) and emissive. A picture packed the glTF way (roughness in green,
+// metalness in blue) can be in both the roughness and the metalness slot.
+@group(0) @binding(3)
+var normal_texture: texture_2d<f32>;
+@group(0) @binding(4)
+var roughness_texture: texture_2d<f32>;
+@group(0) @binding(5)
+var metalness_texture: texture_2d<f32>;
+@group(0) @binding(6)
+var occlusion_texture: texture_2d<f32>;
+@group(0) @binding(7)
+var emissive_texture: texture_2d<f32>;
 @group(1) @binding(0)
 var<storage, read> bone_matrices: array<mat4x4<f32>>;
 
@@ -606,6 +630,42 @@ fn fs_ground(in: GroundOutput) -> @location(0) vec4<f32> {
     return vec4<f32>(0.0, 0.0, 0.0, shadow.params.x * (1.0 - visibility));
 }
 
+// The surface's normal with a normal map's bumps added.
+//
+// The tangent frame comes from how the position and the texture coordinates change
+// from one pixel to the next (Christian Schuler, "Normal Mapping Without
+// Precomputed Tangents", ShaderX5), so no tangents have to be stored. The map is
+// combined the way Blender's `node_normal_map` does it: the colour becomes a
+// direction (2 * colour - 1), the strength scales its x and y and pulls its z
+// towards 1, and the result is x * T + y * B + z * N. glTF's normal maps point green
+// up the picture, and v runs down it, so B is the other way from the v direction.
+// Screen y runs down here (it runs up in GL), so both y derivatives are negated to
+// get the same frame GL's formula gives.
+fn perturb_normal(
+    n: vec3<f32>,
+    position: vec3<f32>,
+    uv: vec2<f32>,
+    map: vec3<f32>,
+    strength: f32,
+) -> vec3<f32> {
+    let dp1 = dpdx(position);
+    let dp2 = -dpdy(position);
+    let duv1 = dpdx(uv);
+    let duv2 = -dpdy(uv);
+    let dp2perp = cross(dp2, n);
+    let dp1perp = cross(n, dp1);
+    let tangent = dp2perp * duv1.x + dp1perp * duv2.x;
+    let bitangent = -(dp2perp * duv1.y + dp1perp * duv2.y);
+    let size = max(dot(tangent, tangent), dot(bitangent, bitangent));
+    if (size <= 1e-20 || strength <= 0.0) {
+        return n;
+    }
+    let scale = inverseSqrt(size);
+    var tex = map * 2.0 - vec3<f32>(1.0);
+    tex = vec3<f32>(tex.xy * strength, mix(1.0, tex.z, clamp(strength, 0.0, 1.0)));
+    return normalize(tex.x * tangent * scale + tex.y * bitangent * scale + tex.z * n);
+}
+
 fn linear_to_srgb(c: vec3<f32>) -> vec3<f32> {
     let held = clamp(c, vec3<f32>(0.0), vec3<f32>(1.0));
     let low = held * 12.92;
@@ -615,7 +675,31 @@ fn linear_to_srgb(c: vec3<f32>) -> vec3<f32> {
 
 @fragment
 fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
-    let n = normalize(in.world_normal);
+    // The base colour image, sampled first and before any early return, because
+    // sampling needs every pixel to take the same path.
+    //
+    // Ported from Blender (SPDX-FileCopyrightText: 2019-2023 Blender Authors,
+    // SPDX-License-Identifier: GPL-2.0-or-later): the plain filtered lookup of
+    // `node_tex_image_linear` (gpu_shader_material_tex_image.glsl), and the Point
+    // mapping of `mapping_point` (gpu_shader_material_mapping.glsl) without its
+    // rotation: coordinates * scale + location. The image is stored as sRGB, so
+    // the GPU hands back linear light.
+    let texel = textureSample(
+        albedo_texture,
+        albedo_sampler,
+        in.uv * scene.texture_params.xy + scene.texture_params.zw,
+    );
+    let map_uv = in.uv * scene.texture_params.xy + scene.texture_params.zw;
+    let normal_texel = textureSample(normal_texture, albedo_sampler, map_uv).xyz;
+    let roughness_texel = textureSample(roughness_texture, albedo_sampler, map_uv);
+    let metalness_texel = textureSample(metalness_texture, albedo_sampler, map_uv);
+    let occlusion_texel = textureSample(occlusion_texture, albedo_sampler, map_uv);
+    let emissive_texel = textureSample(emissive_texture, albedo_sampler, map_uv);
+    var n = normalize(in.world_normal);
+    // The normal with the normal map's bumps (worked out here, before any early
+    // return, because the derivatives need every pixel to take the same path). The
+    // weight view, the UV checker and the shadows keep the surface's own normal.
+    let mapped_n = perturb_normal(n, in.world_position, map_uv, normal_texel, scene.emission_params.w);
     let v = normalize(scene.camera_pos.xyz - in.world_position);
 
     // The weight view: the weights of one bone as colours, shaded only enough
@@ -642,10 +726,10 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
         return vec4<f32>(tint * (0.45 + 0.55 * odd) * shade * shade_factor, 1.0);
     }
 
-    let albedo = srgb_to_linear(scene.base_color.rgb);
-    let roughness = clamp(scene.material.x, 0.05, 1.0);
-    let metalness = clamp(scene.material.y, 0.0, 1.0);
-
+    n = mapped_n;
+    let albedo = srgb_to_linear(scene.base_color.rgb) * texel.rgb;
+    let roughness = clamp(scene.material.x * roughness_texel.g, 0.05, 1.0);
+    let metalness = clamp(scene.material.y * metalness_texel.b, 0.0, 1.0);
     let n_dot_v = max(dot(n, v), 0.0001);
 
     // Non-metals reflect about 4 percent head-on; metals reflect their colour.
@@ -682,7 +766,8 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
     // reflection, which is what makes metal look like metal.
     let sky_amount = n.y * 0.5 + 0.5;
     let ambient_light = mix(vec3<f32>(0.20, 0.20, 0.22), vec3<f32>(0.55, 0.57, 0.62), sky_amount);
-    let diffuse_ambient = albedo * (1.0 - metalness) * ambient_light * 0.6 * world.x;
+    let diffuse_ambient = albedo * (1.0 - metalness) * ambient_light * 0.6 * world.x
+        * occlusion_texel.r;
     let reflected = reflect(-v, n);
         // A rough surface sees the studio around the way it faces more than the
     // mirror direction (the "dominant direction" from Frostbite, Lagarde and
@@ -692,8 +777,9 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
     let look_dir = normalize(mix(n, reflected, reflect_blend));
     let environment = studio_environment(look_dir, roughness);
     let f_environment = env_reflectance(f0, n_dot_v, roughness);
-    let specular_ambient = environment * f_environment * world.y;
-    
-    let lit_color = soft_clip(direct + diffuse_ambient + specular_ambient);
+    let specular_ambient = environment * f_environment * world.y * occlusion_texel.r;
+
+    let emissive = scene.emission_params.xyz * emissive_texel.rgb;
+    let lit_color = soft_clip(direct + diffuse_ambient + specular_ambient + emissive);
     return vec4<f32>(linear_to_srgb(lit_color) * shade_factor, 1.0);
 }

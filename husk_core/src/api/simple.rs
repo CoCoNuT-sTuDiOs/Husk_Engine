@@ -1520,10 +1520,16 @@ pub fn set_active_object_material(material: ObjectMaterial) -> bool {
     if !values.iter().all(|value| value.is_finite()) {
         return false;
     }
+    let current = crate::scene::active_material().1;
     let placed = crate::scene::material::Material {
         base_color: [material.base_color.0, material.base_color.1, material.base_color.2],
+        image: current.image,
+        tiling: current.tiling,
+        offset: current.offset,
         roughness: material.roughness,
         metalness: material.metalness,
+        ..current
+
     }
     .clamped();
 
@@ -1536,6 +1542,255 @@ pub fn set_active_object_material(material: ObjectMaterial) -> bool {
     if applied != Some(true) {
         eprintln!("Husk: the scene restyled object {index} but the renderer did not; the two lists are out of step");
     }
+    true
+}
+
+/// The image on the active object's base colour, and how it is mapped. `tiling`
+/// is how many times it repeats across the texture coordinates (along u and v),
+/// `offset` how far it is slid.
+pub struct ObjectTexture {
+    pub has_image: bool,
+    pub name: String,
+    pub width: u32,
+    pub height: u32,
+    pub tiling: (f32, f32),
+    pub offset: (f32, f32),
+}
+
+/// The active object's image and its mapping.
+#[flutter_rust_bridge::frb(sync)]
+pub fn active_object_texture() -> ObjectTexture {
+    let material = crate::scene::active_material().1;
+    let info = material.image.and_then(|id| {
+        crate::scene::with_scene(|scene| {
+            scene
+                .image(id)
+                .map(|image| (image.name.clone(), image.width, image.height))
+        })
+        .flatten()
+    });
+    let (name, width, height) = info.clone().unwrap_or((String::new(), 0, 0));
+    ObjectTexture {
+        has_image: info.is_some(),
+        name,
+        width,
+        height,
+        tiling: (material.tiling[0], material.tiling[1]),
+        offset: (material.offset[0], material.offset[1]),
+    }
+}
+
+/// Puts the picture in the PNG or JPG file at `path` on the active object's base
+/// colour, as one undo step. A picture over 2048 pixels on its longest side is
+/// made smaller. Refused, changing nothing and saying why, for a file that is not
+/// a picture, a picture that is far too big, an image that does not fit in the
+/// memory Husk allows, a locked object, or an object that is not a mesh. Returns
+/// (true, summary) or (false, reason).
+#[flutter_rust_bridge::frb(sync)]
+pub fn set_active_object_image(path: String) -> (bool, String) {
+    let (image, note) = match crate::scene::texture::read_image_file(&path) {
+        Ok(read) => read,
+        Err(reason) => return (false, reason),
+    };
+    let summary = format!("{}: {} x {} pixels", image.name, image.width, image.height);
+    let image = std::sync::Arc::new(image);
+    let (index, id) = match crate::scene::set_active_object_image(image.clone()) {
+        Ok(placed) => placed,
+        Err(reason) => return (false, reason),
+    };
+    let shown = crate::platform::ffi::with_active_renderer_mut(|renderer| {
+        renderer.set_object_image(index, Some((id, image.clone())))
+    });
+    match shown {
+        Some(Ok(())) => {}
+        Some(Err(reason)) => {
+            // The graphics card refused it: the scene goes back to how it was.
+            crate::scene::cancel_grab();
+            return (false, reason);
+        }
+        None => {
+            crate::scene::cancel_grab();
+            return (false, String::from("There is no viewport to show the image in"));
+        }
+    }
+    match note {
+        Some(note) => (true, format!("{summary}. {note}")),
+        None => (true, summary),
+    }
+}
+
+/// Takes the image off the active object as one undo step. Returns (true,
+/// message) or (false, reason).
+#[flutter_rust_bridge::frb(sync)]
+pub fn clear_active_object_image() -> (bool, String) {
+    let Some(index) = crate::scene::clear_active_object_image() else {
+        return (false, String::from("The object has no image to remove"));
+    };
+    let _ = crate::platform::ffi::with_active_renderer_mut(|renderer| {
+        renderer.set_object_image(index, None)
+    });
+    (true, String::from("Image removed"))
+}
+
+/// Sets how often the active object's image repeats (`tiling`, along u and v) and
+/// how far it is slid (`offset`), held between -100 and 100. Typing or scrubbing
+/// in quick succession is one undo step. False, changing nothing, for a value that
+/// is not a number, a locked object or an object that is not a mesh.
+#[flutter_rust_bridge::frb(sync)]
+pub fn set_active_object_texture_mapping(tiling: (f32, f32), offset: (f32, f32)) -> bool {
+    let values = [tiling.0, tiling.1, offset.0, offset.1];
+    if !values.iter().all(|value| value.is_finite()) {
+        return false;
+    }
+    let Some(index) = crate::scene::set_active_object_mapping(
+        [tiling.0, tiling.1],
+        [offset.0, offset.1],
+    ) else {
+        return false;
+    };
+    let material = crate::scene::active_material().1;
+    crate::platform::ffi::with_active_renderer_mut(|renderer| {
+        renderer.set_object_material(index, &material)
+    });
+    true
+}
+
+/// One of the extra maps of a material: which kind it is ("normal", "roughness",
+/// "metalness", "occlusion" or "emissive") and the picture on it, if any.
+pub struct ObjectMapSlot {
+    pub kind: String,
+    pub has_image: bool,
+    pub name: String,
+    pub width: u32,
+    pub height: u32,
+}
+
+/// The active object's extra maps, how strong its normal map is (0 to 4, 1 is as
+/// drawn) and how much it glows (0 to 16).
+pub struct ObjectMaps {
+    pub slots: Vec<ObjectMapSlot>,
+    pub normal_strength: f32,
+    pub emission_strength: f32,
+}
+
+/// The active object's extra maps.
+#[flutter_rust_bridge::frb(sync)]
+pub fn active_object_maps() -> ObjectMaps {
+    let material = crate::scene::active_material().1;
+    let slots = crate::scene::material::MapKind::ALL
+        .into_iter()
+        .map(|kind| {
+            let info = material.maps[kind.slot()].and_then(|id| {
+                crate::scene::with_scene(|scene| {
+                    scene
+                        .image(id)
+                        .map(|image| (image.name.clone(), image.width, image.height))
+                })
+                .flatten()
+            });
+            let (name, width, height) = info.clone().unwrap_or((String::new(), 0, 0));
+            ObjectMapSlot {
+                kind: kind.name().to_string(),
+                has_image: info.is_some(),
+                name,
+                width,
+                height,
+            }
+        })
+        .collect();
+    ObjectMaps {
+        slots,
+        normal_strength: material.normal_strength,
+        emission_strength: material.emissive[0],
+    }
+}
+
+/// Puts the picture in the PNG or JPG file at `path` on one of the active object's
+/// extra maps (`kind`: "normal", "roughness", "metalness", "occlusion" or
+/// "emissive"), as one undo step. Refused, changing nothing and saying why, for an
+/// unknown kind, a file that is not a picture, a picture that is far too big, an
+/// image that does not fit in the memory Husk allows, a locked object, or an object
+/// that is not a mesh. Returns (true, summary) or (false, reason).
+#[flutter_rust_bridge::frb(sync)]
+pub fn set_active_object_map(kind: String, path: String) -> (bool, String) {
+    let Some(kind) = crate::scene::material::MapKind::from_name(&kind) else {
+        return (false, String::from("That is not a kind of map"));
+    };
+    let (image, note) = match crate::scene::texture::read_image_file(&path) {
+        Ok(read) => read,
+        Err(reason) => return (false, reason),
+    };
+    let summary = format!("{}: {} x {} pixels", image.name, image.width, image.height);
+    let image = std::sync::Arc::new(image);
+    let (index, id) = match crate::scene::set_active_object_map(kind, image.clone()) {
+        Ok(placed) => placed,
+        Err(reason) => return (false, reason),
+    };
+    let shown = crate::platform::ffi::with_active_renderer_mut(|renderer| {
+        renderer.set_object_map(index, kind, Some((id, image.clone())))
+    });
+    match shown {
+        Some(Ok(())) => {}
+        Some(Err(reason)) => {
+            // The graphics card refused it: the scene goes back to how it was.
+            crate::scene::cancel_grab();
+            return (false, reason);
+        }
+        None => {
+            crate::scene::cancel_grab();
+            return (false, String::from("There is no viewport to show the image in"));
+        }
+    }
+    // The shader needs to know whether there is a normal map now.
+    let material = crate::scene::active_material().1;
+    crate::platform::ffi::with_active_renderer_mut(|renderer| {
+        renderer.set_object_material(index, &material)
+    });
+    match note {
+        Some(note) => (true, format!("{summary}. {note}")),
+        None => (true, summary),
+    }
+}
+
+/// Takes the picture off one of the active object's extra maps as one undo step.
+/// Returns (true, message) or (false, reason).
+#[flutter_rust_bridge::frb(sync)]
+pub fn clear_active_object_map(kind: String) -> (bool, String) {
+    let Some(kind) = crate::scene::material::MapKind::from_name(&kind) else {
+        return (false, String::from("That is not a kind of map"));
+    };
+    let Some(index) = crate::scene::clear_active_object_map(kind) else {
+        return (false, String::from("That map has no image to remove"));
+    };
+    let _ = crate::platform::ffi::with_active_renderer_mut(|renderer| {
+        renderer.set_object_map(index, kind, None)
+    });
+    let material = crate::scene::active_material().1;
+    crate::platform::ffi::with_active_renderer_mut(|renderer| {
+        renderer.set_object_material(index, &material)
+    });
+    (true, String::from("Map removed"))
+}
+
+/// Sets how strong the active object's normal map is (0 to 4) and how much it glows
+/// (0 to 16, white; an emission map tints it), held inside their ranges. Typing or
+/// scrubbing in quick succession is one undo step. False, changing nothing, for a
+/// value that is not a number, a locked object or an object that is not a mesh.
+#[flutter_rust_bridge::frb(sync)]
+pub fn set_active_object_map_values(normal_strength: f32, emission_strength: f32) -> bool {
+    if !(normal_strength.is_finite() && emission_strength.is_finite()) {
+        return false;
+    }
+    let glow = emission_strength.clamp(0.0, 16.0);
+    let Some(index) =
+        crate::scene::set_active_object_map_values(normal_strength, [glow, glow, glow])
+    else {
+        return false;
+    };
+    let material = crate::scene::active_material().1;
+    crate::platform::ffi::with_active_renderer_mut(|renderer| {
+        renderer.set_object_material(index, &material)
+    });
     true
 }
 
@@ -1818,8 +2073,27 @@ pub fn import_glb(path: String) -> (bool, String) {
     const MAX_TRIANGLES: usize = 500_000;
     const IMPORT_COLOR: [f32; 4] = [0.80, 0.80, 0.82, 1.0];
 
-    let (mesh, rig, note) = match crate::import::rigged::load_gltf_rig(&path, MAX_TRIANGLES) {
-        Ok(model) => (
+let rigged = crate::import::rigged::load_gltf_rig(&path, MAX_TRIANGLES);
+    // A rigged file that has pictures, or more than one material, comes in as a rig
+    // and one part for each material (see `import_rigged_character`). Any other
+    // rigged file is one object with bones of its own, as before.
+    if let Ok(model) = &rigged {
+        if model.parts.len() > 1 || model.images.iter().any(|image| image.is_some()) {
+            return import_rigged_character(&path, model);
+        }
+    }
+    // A file with no rig that has pictures, or more than one material, comes in
+    // as a group of parts, one for each material (see `import_static_model`).
+    if rigged.is_err() {
+        if let Ok(model) = crate::import::mesh::load_gltf_parts(&path, MAX_TRIANGLES) {
+            if model.parts.len() > 1 || model.images.iter().any(|image| image.is_some()) {
+                let why = rigged.as_ref().err().cloned().unwrap_or_default();
+                return import_static_model(&path, &model, &why);
+            }
+        }
+    }
+    let (mesh, rig, note) = match rigged {
+    Ok(model) => (
             model.mesh,
             Some((model.skeleton, model.vertex_weights)),
             String::new(),
@@ -1902,6 +2176,124 @@ pub fn import_glb(path: String) -> (bool, String) {
         true,
         format!("Imported {name}: {vertex_count} vertices{rig_text}{size_text}{note}"),
     )
+}
+
+/// Imports a model with no skeleton as a group (an empty rig) and one mesh part for
+/// each material, each wearing its picture (see `Scene::import_rigged_character`,
+/// which also does this when the parts have no weights). Returns (true, summary) or
+/// (false, reason).
+fn import_static_model(
+    path: &str,
+    model: &crate::import::mesh::StaticModel,
+    rig_error: &str,
+) -> (bool, String) {
+    let name = std::path::Path::new(path)
+        .file_stem()
+        .and_then(|stem| stem.to_str())
+        .unwrap_or("Model")
+        .to_string();
+    let parts: Vec<crate::scene::ImportedPart> = model
+        .parts
+        .iter()
+        .map(|part| crate::scene::ImportedPart {
+            name: part.material.name.clone(),
+            mesh: model.part_geometry(part),
+            weights: Vec::new(),
+            material: crate::scene::material::Material {
+                base_color: part.material.base_color,
+                roughness: part.material.roughness,
+                metalness: part.material.metalness,
+                ..crate::scene::material::Material::default()
+            },
+            image: part.material.image,
+        })
+        .collect();
+    let part_count = parts.len();
+    let vertex_count = model.mesh.positions.len();
+
+    let (_group, mut notes) = match crate::scene::import_rigged_character(
+        &name,
+        crate::rig::Skeleton::default(),
+        parts,
+        &model.images,
+    ) {
+        Ok(done) => done,
+        Err(reason) => return (false, reason),
+    };
+    notes.extend(model.notes.iter().cloned());
+    if !rig_error.is_empty() && !rig_error.starts_with("This glTF file has no rig") {
+        notes.push(format!("the rig was not imported: {rig_error}"));
+    }
+
+    rebuild_renderer_from_scene();
+    crate::platform::ffi::with_active_renderer_mut(|renderer| renderer.frame_all());
+
+    let mut message = format!("Imported {name}: {part_count} parts, {vertex_count} vertices");
+    if !notes.is_empty() {
+        message.push_str(&format!(" ({})", notes.join("; ")));
+    }
+    (true, message)
+}
+
+/// Imports a rigged model as a rig object and one part for each material, each
+/// part bound to the rig with the file's own skin weights and wearing its picture
+/// (see `Scene::import_rigged_character`). The viewport then looks at all of it.
+/// Returns (true, summary) or (false, reason).
+fn import_rigged_character(
+    path: &str,
+    model: &crate::import::rigged::RiggedModel,
+) -> (bool, String) {
+    let name = std::path::Path::new(path)
+        .file_stem()
+        .and_then(|stem| stem.to_str())
+        .unwrap_or("Model")
+        .to_string();
+    let parts: Vec<crate::scene::ImportedPart> = model
+        .parts
+        .iter()
+        .map(|part| {
+            let (mesh, weights) = model.part_geometry(part);
+            crate::scene::ImportedPart {
+                name: part.material.name.clone(),
+                mesh,
+                weights,
+                material: crate::scene::material::Material {
+                    base_color: part.material.base_color,
+                    roughness: part.material.roughness,
+                    metalness: part.material.metalness,
+                    ..crate::scene::material::Material::default()
+                },
+                image: part.material.image,
+            }
+        })
+        .collect();
+    let part_count = parts.len();
+    let vertex_count = model.mesh.positions.len();
+    let bone_count = model.skeleton.bones.len();
+
+    let (_rig_index, mut notes) = match crate::scene::import_rigged_character(
+        &name,
+        model.skeleton.clone(),
+        parts,
+        &model.images,
+    ) {
+        Ok(done) => done,
+        Err(reason) => return (false, reason),
+    };
+    notes.extend(model.notes.iter().cloned());
+
+    // Every drawn object is made again from the scene, which now holds the rig, the
+    // parts and their pictures; then the viewport looks at the character.
+    rebuild_renderer_from_scene();
+    crate::platform::ffi::with_active_renderer_mut(|renderer| renderer.frame_all());
+
+    let mut message = format!(
+        "Imported {name}: {part_count} parts, {vertex_count} vertices, {bone_count} bones"
+    );
+    if !notes.is_empty() {
+        message.push_str(&format!(" ({})", notes.join("; ")));
+    }
+    (true, message)
 }
 
 /// Gives the scene object at `index` the same mesh the renderer draws that

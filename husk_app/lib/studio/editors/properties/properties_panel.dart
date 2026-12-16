@@ -39,7 +39,7 @@ class PropertiesPanel extends StatelessWidget {
             else if (studio.activeCameraFov == null)
               CollapsibleSection(
                 title: 'Material',
-                child: _MaterialSection(studio: studio),
+                child: _MaterialSection(studio: studio, actions: actions),
               )
             else
               CollapsibleSection(
@@ -444,8 +444,9 @@ const List<Color> _swatches = [
 ];
 
 class _MaterialSection extends StatelessWidget {
-  const _MaterialSection({required this.studio});
+  const _MaterialSection({required this.studio, required this.actions});
 
+  final StudioActions actions;
   final StudioController studio;
 
   @override
@@ -524,6 +525,218 @@ class _MaterialSection extends StatelessWidget {
           label: 'Metalness',
           value: material.metalness,
           onChanged: (v) => change(metalness: v),
+        ),
+        const SizedBox(height: 10),
+        _ImageControls(
+          studio: studio,
+          actions: actions,
+        ),
+        const SizedBox(height: 10),
+        _MapControls(
+          studio: studio,
+          actions: actions,
+        ),
+      ],
+    );
+  }
+}
+
+/// The image on the base colour: open one, take it off, and how it repeats and
+/// slides (as Blender's Mapping node: the coordinates times the tiling, plus the
+/// offset). V runs down the image, as in glTF.
+class _ImageControls extends StatelessWidget {
+  const _ImageControls({required this.studio, required this.actions});
+
+  final StudioController studio;
+  final StudioActions actions;
+
+  @override
+  Widget build(BuildContext context) {
+    final texture = studio.activeTexture;
+    final (tx, ty) = texture.tiling;
+    final (ox, oy) = texture.offset;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        const Text('Base colour image', style: HuskText.readout),
+        const SizedBox(height: 6),
+        if (texture.hasImage) ...[
+          Text(
+            '${texture.name} (${texture.width} x ${texture.height})',
+            style: HuskText.readout,
+          ),
+          const SizedBox(height: 6),
+        ],
+        Row(
+          children: [
+            Expanded(
+              child: ElevatedButton(
+                onPressed: () => actions.openImage(context),
+                child: const Text('Open image...'),
+              ),
+            ),
+            const SizedBox(width: 6),
+            Expanded(
+              child: ElevatedButton(
+                onPressed:
+                    texture.hasImage ? () => actions.removeImage(context) : null,
+                child: const Text('Remove'),
+              ),
+            ),
+          ],
+        ),
+        const SizedBox(height: 10),
+        const Text('Tiling', style: HuskText.readout),
+        const SizedBox(height: 4),
+        Row(
+          children: [
+            Expanded(
+              child: NumberField(
+                label: 'X',
+                labelColor: HuskColors.error,
+                value: tx,
+                onChanged: (v) => studio.setTextureMapping((v, ty), (ox, oy)),
+              ),
+            ),
+            const SizedBox(width: 6),
+            Expanded(
+              child: NumberField(
+                label: 'Y',
+                labelColor: HuskColors.success,
+                value: ty,
+                onChanged: (v) => studio.setTextureMapping((tx, v), (ox, oy)),
+              ),
+            ),
+          ],
+        ),
+        const SizedBox(height: 8),
+        const Text('Offset', style: HuskText.readout),
+        const SizedBox(height: 4),
+        Row(
+          children: [
+            Expanded(
+              child: NumberField(
+                label: 'X',
+                labelColor: HuskColors.error,
+                value: ox,
+                onChanged: (v) => studio.setTextureMapping((tx, ty), (v, oy)),
+              ),
+            ),
+            const SizedBox(width: 6),
+            Expanded(
+              child: NumberField(
+                label: 'Y',
+                labelColor: HuskColors.success,
+                value: oy,
+                onChanged: (v) => studio.setTextureMapping((tx, ty), (ox, v)),
+              ),
+            ),
+          ],
+        ),
+      ],
+    );
+  }
+}
+
+/// The extra maps of the material: normal, roughness, metalness, occlusion and
+/// emission, each with its own picture. Roughness reads the picture's green
+/// channel and metalness its blue one, so grey pictures work; a picture packed the
+/// glTF way can go into both.
+class _MapControls extends StatelessWidget {
+  const _MapControls({required this.studio, required this.actions});
+
+  final StudioController studio;
+  final StudioActions actions;
+
+  static const List<(String, String)> _kinds = [
+    ('normal', 'Normal map'),
+    ('roughness', 'Roughness map'),
+    ('metalness', 'Metalness map'),
+    ('occlusion', 'Occlusion map'),
+    ('emissive', 'Emission map'),
+  ];
+
+  @override
+  Widget build(BuildContext context) {
+    final maps = studio.activeMaps;
+
+    Widget mapRow(String kind, String label) {
+      final slot = maps.slots.firstWhere((entry) => entry.kind == kind);
+      return Padding(
+        padding: const EdgeInsets.only(bottom: 8),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Text(
+              slot.hasImage
+                  ? '$label: ${slot.name} (${slot.width} x ${slot.height})'
+                  : '$label: none',
+              style: HuskText.readout,
+            ),
+            const SizedBox(height: 4),
+            Row(
+              children: [
+                Expanded(
+                  child: ElevatedButton(
+                    onPressed: () => actions.openMap(context, kind),
+                    child: const Text('Open...'),
+                  ),
+                ),
+                const SizedBox(width: 6),
+                Expanded(
+                  child: ElevatedButton(
+                    onPressed: slot.hasImage
+                        ? () => actions.removeMap(context, kind)
+                        : null,
+                    child: const Text('Remove'),
+                  ),
+                ),
+              ],
+            ),
+          ],
+        ),
+      );
+    }
+
+    Widget strengthRow(String label, double value, ValueChanged<double> onChanged) {
+      return Row(
+        children: [
+          SizedBox(width: 74, child: Text(label, style: HuskText.readout)),
+          Expanded(
+            child: Slider(
+              value: value.clamp(0.0, 2.0),
+              min: 0,
+              max: 2,
+              onChanged: onChanged,
+            ),
+          ),
+          SizedBox(
+            width: 36,
+            child: Text(
+              value.toStringAsFixed(2),
+              textAlign: TextAlign.right,
+              style: HuskText.readout,
+            ),
+          ),
+        ],
+      );
+    }
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        const Text('Material maps', style: HuskText.readout),
+        const SizedBox(height: 6),
+        for (final (kind, label) in _kinds) mapRow(kind, label),
+        strengthRow(
+          'Bumps',
+          maps.normalStrength,
+          (v) => studio.setMapValues(v, maps.emissionStrength),
+        ),
+        strengthRow(
+          'Glow',
+          maps.emissionStrength,
+          (v) => studio.setMapValues(maps.normalStrength, v),
         ),
       ],
     );

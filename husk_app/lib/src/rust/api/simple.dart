@@ -6,7 +6,7 @@
 import '../frb_generated.dart';
 import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 
-// These functions are ignored because they are not marked as `pub`: `push_scene_camera`, `push_scene_lights`, `push_scene_models`, `rebuild_renderer_from_scene`, `save_thumbnail_if_managed`, `share_mesh_with_scene`
+// These functions are ignored because they are not marked as `pub`: `import_rigged_character`, `import_static_model`, `push_scene_camera`, `push_scene_lights`, `push_scene_models`, `rebuild_renderer_from_scene`, `save_thumbnail_if_managed`, `share_mesh_with_scene`
 
 String greet({required String name}) =>
     RustLib.instance.api.crateApiSimpleGreet(name: name);
@@ -644,6 +644,71 @@ bool setActiveObjectMaterial({required ObjectMaterial material}) => RustLib
     .api
     .crateApiSimpleSetActiveObjectMaterial(material: material);
 
+/// The active object's image and its mapping.
+ObjectTexture activeObjectTexture() =>
+    RustLib.instance.api.crateApiSimpleActiveObjectTexture();
+
+/// Puts the picture in the PNG or JPG file at `path` on the active object's base
+/// colour, as one undo step. A picture over 2048 pixels on its longest side is
+/// made smaller. Refused, changing nothing and saying why, for a file that is not
+/// a picture, a picture that is far too big, an image that does not fit in the
+/// memory Husk allows, a locked object, or an object that is not a mesh. Returns
+/// (true, summary) or (false, reason).
+(bool, String) setActiveObjectImage({required String path}) =>
+    RustLib.instance.api.crateApiSimpleSetActiveObjectImage(path: path);
+
+/// Takes the image off the active object as one undo step. Returns (true,
+/// message) or (false, reason).
+(bool, String) clearActiveObjectImage() =>
+    RustLib.instance.api.crateApiSimpleClearActiveObjectImage();
+
+/// Sets how often the active object's image repeats (`tiling`, along u and v) and
+/// how far it is slid (`offset`), held between -100 and 100. Typing or scrubbing
+/// in quick succession is one undo step. False, changing nothing, for a value that
+/// is not a number, a locked object or an object that is not a mesh.
+bool setActiveObjectTextureMapping({
+  required (double, double) tiling,
+  required (double, double) offset,
+}) => RustLib.instance.api.crateApiSimpleSetActiveObjectTextureMapping(
+  tiling: tiling,
+  offset: offset,
+);
+
+/// The active object's extra maps.
+ObjectMaps activeObjectMaps() =>
+    RustLib.instance.api.crateApiSimpleActiveObjectMaps();
+
+/// Puts the picture in the PNG or JPG file at `path` on one of the active object's
+/// extra maps (`kind`: "normal", "roughness", "metalness", "occlusion" or
+/// "emissive"), as one undo step. Refused, changing nothing and saying why, for an
+/// unknown kind, a file that is not a picture, a picture that is far too big, an
+/// image that does not fit in the memory Husk allows, a locked object, or an object
+/// that is not a mesh. Returns (true, summary) or (false, reason).
+(bool, String) setActiveObjectMap({
+  required String kind,
+  required String path,
+}) => RustLib.instance.api.crateApiSimpleSetActiveObjectMap(
+  kind: kind,
+  path: path,
+);
+
+/// Takes the picture off one of the active object's extra maps as one undo step.
+/// Returns (true, message) or (false, reason).
+(bool, String) clearActiveObjectMap({required String kind}) =>
+    RustLib.instance.api.crateApiSimpleClearActiveObjectMap(kind: kind);
+
+/// Sets how strong the active object's normal map is (0 to 4) and how much it glows
+/// (0 to 16, white; an emission map tints it), held inside their ranges. Typing or
+/// scrubbing in quick succession is one undo step. False, changing nothing, for a
+/// value that is not a number, a locked object or an object that is not a mesh.
+bool setActiveObjectMapValues({
+  required double normalStrength,
+  required double emissionStrength,
+}) => RustLib.instance.api.crateApiSimpleSetActiveObjectMapValues(
+  normalStrength: normalStrength,
+  emissionStrength: emissionStrength,
+);
+
 /// Adds a scene camera where the viewport is looking from, pointing the
 /// way the viewport looks. Returns its index. The active object does not
 /// change.
@@ -966,6 +1031,70 @@ class ObjectLight {
           maxIntensity == other.maxIntensity;
 }
 
+/// One of the extra maps of a material: which kind it is ("normal", "roughness",
+/// "metalness", "occlusion" or "emissive") and the picture on it, if any.
+class ObjectMapSlot {
+  final String kind;
+  final bool hasImage;
+  final String name;
+  final int width;
+  final int height;
+
+  const ObjectMapSlot({
+    required this.kind,
+    required this.hasImage,
+    required this.name,
+    required this.width,
+    required this.height,
+  });
+
+  @override
+  int get hashCode =>
+      kind.hashCode ^
+      hasImage.hashCode ^
+      name.hashCode ^
+      width.hashCode ^
+      height.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is ObjectMapSlot &&
+          runtimeType == other.runtimeType &&
+          kind == other.kind &&
+          hasImage == other.hasImage &&
+          name == other.name &&
+          width == other.width &&
+          height == other.height;
+}
+
+/// The active object's extra maps, how strong its normal map is (0 to 4, 1 is as
+/// drawn) and how much it glows (0 to 16).
+class ObjectMaps {
+  final List<ObjectMapSlot> slots;
+  final double normalStrength;
+  final double emissionStrength;
+
+  const ObjectMaps({
+    required this.slots,
+    required this.normalStrength,
+    required this.emissionStrength,
+  });
+
+  @override
+  int get hashCode =>
+      slots.hashCode ^ normalStrength.hashCode ^ emissionStrength.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is ObjectMaps &&
+          runtimeType == other.runtimeType &&
+          slots == other.slots &&
+          normalStrength == other.normalStrength &&
+          emissionStrength == other.emissionStrength;
+}
+
 /// How an object's surface looks, as the Properties panel shows it:
 /// colour (red, green, blue, each 0 to 1), roughness and metalness.
 class ObjectMaterial {
@@ -991,6 +1120,48 @@ class ObjectMaterial {
           baseColor == other.baseColor &&
           roughness == other.roughness &&
           metalness == other.metalness;
+}
+
+/// The image on the active object's base colour, and how it is mapped. `tiling`
+/// is how many times it repeats across the texture coordinates (along u and v),
+/// `offset` how far it is slid.
+class ObjectTexture {
+  final bool hasImage;
+  final String name;
+  final int width;
+  final int height;
+  final (double, double) tiling;
+  final (double, double) offset;
+
+  const ObjectTexture({
+    required this.hasImage,
+    required this.name,
+    required this.width,
+    required this.height,
+    required this.tiling,
+    required this.offset,
+  });
+
+  @override
+  int get hashCode =>
+      hasImage.hashCode ^
+      name.hashCode ^
+      width.hashCode ^
+      height.hashCode ^
+      tiling.hashCode ^
+      offset.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is ObjectTexture &&
+          runtimeType == other.runtimeType &&
+          hasImage == other.hasImage &&
+          name == other.name &&
+          width == other.width &&
+          height == other.height &&
+          tiling == other.tiling &&
+          offset == other.offset;
 }
 
 /// An object's placement as the Properties panel shows it: position,

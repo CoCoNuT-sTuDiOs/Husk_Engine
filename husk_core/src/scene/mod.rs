@@ -7,6 +7,7 @@ pub mod light;
 pub mod mode;
 pub mod weight_stroke;
 pub mod export;
+pub mod texture;
 use crate::animation::channels::{Channels, Interpolation, Property, Value};
 use crate::rig::Skeleton;
 use crate::rig::skinning::VertexWeights;
@@ -258,6 +259,7 @@ pub struct ObjectFrame {
 /// keys, not the geometry.
 #[derive(Clone)]
 pub struct Snapshot {
+    images: Vec<(u64, std::sync::Arc<texture::ImageData>)>,
     objects: Vec<Object>,
     active_object: usize,
 }
@@ -267,6 +269,10 @@ pub struct DrawState {
     /// Whether the object is drawn into the shadow maps: a mesh is, but the
     /// markers of a camera, a light and a rig are not.
     pub casts_shadow: bool,
+    /// The pixels of the image the object wears (`material.image`), if any.
+    pub image: Option<std::sync::Arc<texture::ImageData>>,
+    /// The pixels of the pictures on the extra maps, in the order of `MapKind::ALL`.
+    pub maps: [Option<std::sync::Arc<texture::ImageData>>; 5],
     /// Whether the object's skin is blended with dual quaternions.
     pub preserve_volume: bool,
    pub mesh: Option<std::sync::Arc<crate::geometry::mesh::MeshData>>,
@@ -274,6 +280,18 @@ pub struct DrawState {
     pub material: material::Material,
     pub weights: Option<Vec<VertexWeights>>,
     pub skinning: Option<Vec<glam::Mat4>>,
+}
+
+/// One part of an imported character: a mesh with its skin weights (they point at
+/// the bones of the rig it is bound to) and its look.
+pub struct ImportedPart {
+    pub name: String,
+    pub mesh: crate::geometry::mesh::MeshData,
+    pub weights: Vec<VertexWeights>,
+    pub material: material::Material,
+    /// The picture on the base colour: its number in the list of pictures given to
+    /// `Scene::import_rigged_character`.
+    pub image: Option<usize>,
 }
 
 /// One shot: a list of objects, and which one the tools act on.
@@ -287,6 +305,11 @@ pub struct Scene {
     pub world: world::World,
     /// The id the next object that needs one gets.
     pub next_id: u64,
+    /// The images objects wear (see `Material::image`), each with its own id.
+    /// Shared handles: undo snapshots and the renderer hold the same pixels.
+    pub images: Vec<(u64, std::sync::Arc<texture::ImageData>)>,
+    /// The id the next image gets. Ids are never used twice.
+    pub next_image_id: u64,
     /// Saved states to go back to, oldest first (see `Scene::push_undo`).
     pub undo_stack: Vec<Snapshot>,
     /// States that were undone, which redo brings back.
@@ -323,12 +346,14 @@ impl Scene {
     fn snapshot(&self) -> Snapshot {
         Snapshot {
             objects: self.objects.clone(),
+            images: self.images.clone(),
             active_object: self.active_object,
         }
     }
 
     fn restore(&mut self, snapshot: Snapshot) {
         self.objects = snapshot.objects;
+        self.images = snapshot.images;
         self.active_object = snapshot
             .active_object
             .min(self.objects.len().saturating_sub(1));
@@ -427,6 +452,20 @@ impl Scene {
                 DrawState {
                     mesh: object.mesh.clone(),
                     casts_shadow: matches!(object.kind, ObjectKind::Mesh),
+                    maps: object.material.maps.map(|slot| {
+                        slot.and_then(|id| {
+                            self.images
+                                .iter()
+                                .find(|(known, _)| *known == id)
+                                .map(|(_, data)| data.clone())
+                        })
+                    }),
+                    image: object.material.image.and_then(|id| {
+                    self.images
+                            .iter()
+                            .find(|(known, _)| *known == id)
+                            .map(|(_, data)| data.clone())
+                    }),
                     model,
                     material: object.material,
                     weights: object.weights.clone(),
@@ -534,6 +573,7 @@ impl Scene {
             }
         }
         self.objects.remove(index);
+        self.prune_unused_images();
         self.active_object = active_after_removal(self.active_object, index);
         true
     }
@@ -562,8 +602,327 @@ impl Scene {
         }
     }
 
+    /// The image with `id`, if the scene has it.
+    pub fn image(&self, id: u64) -> Option<&std::sync::Arc<texture::ImageData>> {
+        self.images
+            .iter()
+            .find(|(known, _)| *known == id)
+            .map(|(_, image)| image)
+    }
+
+    /// The bytes of pixels that the scene's images pin in memory: every
+    /// distinct image in the scene, in the undo history and in the redo
+    /// history, each counted once.
+    fn pinned_image_bytes(&self) -> usize {
+        let mut seen = std::collections::HashSet::new();
+        let mut total = 0usize;
+        let lists = std::iter::once(&self.images)
+            .chain(self.undo_stack.iter().map(|snapshot| &snapshot.images))
+            .chain(self.redo_stack.iter().map(|snapshot| &snapshot.images));
+        for list in lists {
+            for (_, image) in list {
+                if seen.insert(std::sync::Arc::as_ptr(image) as usize) {
+                    total = total.saturating_add(image.byte_len());
+                }
+            }
+        }
+        total
+    }
+
+    /// Makes room for an image of `bytes` bytes inside `budget`. The oldest undo
+    /// steps (then redo steps) are dropped while the history keeps images that
+    /// leave no room. Refused, changing nothing, when the images the scene
+    /// uses now leave no room either.
+    pub fn make_room_for_image(&mut self, bytes: usize, budget: usize) -> Result<(), String> {
+        let live: usize = self.images.iter().map(|(_, image)| image.byte_len()).sum();
+        if live.saturating_add(bytes) > budget {
+            return Err(format!(
+                "Not enough memory for this image ({} MB): the scene's images already use {} MB of the {} MB Husk allows. Remove an image first",
+                bytes / 1_048_576,
+                live / 1_048_576,
+                budget / 1_048_576
+            ));
+        }
+        while self.pinned_image_bytes().saturating_add(bytes) > budget {
+            if !self.undo_stack.is_empty() {
+                self.undo_stack.remove(0);
+            } else if !self.redo_stack.is_empty() {
+                self.redo_stack.remove(0);
+            } else {
+                break;
+            }
+        }
+        Ok(())
+    }
+
+    /// Forgets the images no object wears any more. (Undo steps still hold
+    /// their own handles, so undoing brings them back.)
+    fn prune_unused_images(&mut self) {
+        let used: std::collections::HashSet<u64> = self
+            .objects
+            .iter()
+            .flat_map(|object| {
+                std::iter::once(object.material.image)
+                    .chain(object.material.maps.iter().copied())
+                    .flatten()
+            })
+            .collect();
+        self.images.retain(|(id, _)| used.contains(id));
+    }
+
+    /// Puts `image` on the base colour of the mesh at `index` as one undo
+    /// step, and returns its id. The tiling and the offset stay as they are.
+    /// Refused, changing nothing, for an unknown object, a locked object, an
+    /// object that is not a mesh, or an image that does not fit in `budget`
+    /// bytes (see `make_room_for_image`).
+    pub fn set_object_image_with_budget(
+        &mut self,
+        index: usize,
+        image: std::sync::Arc<texture::ImageData>,
+        budget: usize,
+    ) -> Result<u64, String> {
+        match self.objects.get(index) {
+            None => return Err(String::from("There is no such object")),
+            Some(object) if object.locked => return Err(String::from("The object is locked")),
+            Some(object) if object.kind != ObjectKind::Mesh => {
+                return Err(String::from("Only a mesh can wear an image"));
+            }
+            Some(_) => {}
+        }
+        self.make_room_for_image(image.byte_len(), budget)?;
+        self.next_image_id += 1;
+        let id = self.next_image_id;
+        self.change_with_undo(|scene| {
+            scene.images.push((id, image));
+            scene.objects[index].material.image = Some(id);
+            scene.prune_unused_images();
+            true
+        });
+        Ok(id)
+    }
+
+    /// `set_object_image_with_budget` with Husk's own budget
+    /// (`texture::MAX_TOTAL_BYTES`).
+    pub fn set_object_image(
+        &mut self,
+        index: usize,
+        image: std::sync::Arc<texture::ImageData>,
+    ) -> Result<u64, String> {
+        self.set_object_image_with_budget(index, image, texture::MAX_TOTAL_BYTES)
+    }
+
+    /// Takes the image off the mesh at `index` as one undo step. False, changing
+    /// nothing, for an unknown object, a locked object, or one with no image.
+    pub fn clear_object_image(&mut self, index: usize) -> bool {
+        let Some(object) = self.objects.get(index) else {
+            return false;
+        };
+        if object.locked || object.material.image.is_none() {
+            return false;
+        }
+        self.change_with_undo(|scene| {
+            scene.objects[index].material.image = None;
+            scene.prune_unused_images();
+            true
+        })
+    }
+
+/// Adds a rigged character as one undo step: a rig object that owns `skeleton`,
+/// and for each part a mesh object bound to that rig (skinned to it with the
+/// part's own weights, parented in place), wearing its picture. A picture that
+/// several parts wear is held once. `images` is the list of the file's pictures
+/// that `ImportedPart::image` points into (None for one that could not be read).
+/// The rig becomes the active object. Returns its index and what the user should
+/// be told. Refused, changing nothing, for a rig with no bones or with too many
+/// (127 at most), no parts, a part with no shape, or weights that do not fit a
+/// part's points. Pictures that do not fit in `budget` bytes are left out, with a
+/// note, and the parts still come in.
+pub fn import_rigged_character(
+    &mut self,
+    name: &str,
+    skeleton: Skeleton,
+    parts: Vec<ImportedPart>,
+    images: &[Option<std::sync::Arc<texture::ImageData>>],
+    budget: usize,
+) -> Result<(usize, Vec<String>), String> {
+    let bone_count = skeleton.bones.len();
+    if bone_count == 0 {
+        // A model with no skeleton at all (a static one) is a group of parts
+            // that have no weights.
+            if parts.iter().any(|part| !part.weights.is_empty()) {
+                return Err(String::from("The file's rig has no bones"));
+            }
+    }
+    if bone_count >= 127 {
+        return Err(String::from(
+            "The rig has too many bones for the viewport (127 at most)",
+        ));
+    }
+    if parts.is_empty() {
+        return Err(String::from("There is no mesh to import"));
+    }
+    for part in &parts {
+        if part.mesh.positions.is_empty() || part.mesh.indices.len() < 3 {
+            return Err(format!("'{}' has no shape", part.name));
+        }
+        if !part.weights.is_empty() && part.weights.len() != part.mesh.positions.len() {
+            return Err(format!(
+                "'{}' has skin weights for a different number of points than its shape",
+                part.name
+            ));
+        }
+    }
+
+    let mut notes: Vec<String> = Vec::new();
+    // The pictures the parts wear, each once, and whether they fit.
+    let mut wanted: Vec<usize> = Vec::new();
+    for part in &parts {
+        if let Some(index) = part.image {
+            if images.get(index).map_or(false, |slot| slot.is_some()) && !wanted.contains(&index)
+            {
+                wanted.push(index);
+            }
+        }
+    }
+    let bytes: usize = wanted
+        .iter()
+        .filter_map(|&index| images[index].as_ref())
+        .map(|image| image.byte_len())
+        .sum();
+    let mut use_images = true;
+    if !wanted.is_empty() {
+        if let Err(reason) = self.make_room_for_image(bytes, budget) {
+            notes.push(format!("The pictures were left out: {reason}"));
+            use_images = false;
+        }
+    }
+
+    // A small marker for the rig, so it can be clicked and seen: 4 percent of the
+    // size of the character.
+    let extent = parts
+        .iter()
+        .map(|part| mesh_size(&part.mesh))
+        .fold(0.0f32, f32::max);
+    let marker_size = (extent * 0.04).max(0.01);
+    let mut marker = crate::geometry::shapes::rig_proxy();
+    for point in marker.positions.iter_mut() {
+        *point = [
+            point[0] * marker_size,
+            point[1] * marker_size,
+            point[2] * marker_size,
+        ];
+    }
+
+    let mut rig_index: Option<usize> = None;
+    self.change_with_undo(|scene| {
+        let pose = crate::animation::pose::Pose::rest_for(&skeleton);
+        let index = scene.push_object(Object {
+            name: name.to_string(),
+            kind: ObjectKind::Rig,
+            skeleton,
+            pose,
+            mesh: Some(std::sync::Arc::new(marker)),
+            ..Object::default()
+        });
+        let rig_id = scene.objects[index].id;
+
+        let mut ids: Vec<Option<u64>> = vec![None; images.len()];
+        if use_images {
+            for &picture in &wanted {
+                if let Some(data) = images[picture].as_ref() {
+                    scene.next_image_id += 1;
+                    let id = scene.next_image_id;
+                    scene.images.push((id, data.clone()));
+                    ids[picture] = Some(id);
+                }
+            }
+        }
+
+        for part in parts {
+            let mut look = part.material;
+            let skinned = !part.weights.is_empty();
+            look.image = part.image.and_then(|picture| ids.get(picture).copied().flatten());
+            let child = scene.push_object(Object {
+                name: part.name,
+                kind: ObjectKind::Mesh,
+                mesh: Some(std::sync::Arc::new(part.mesh)),
+                weights: if skinned { Some(part.weights) } else { None },
+                material: look.clamped(),
+                skin: if skinned { Some(rig_id) } else { None },
+                ..Object::default()
+            });
+            scene.set_parent(child, Some(index));
+        }
+        scene.active_object = index;
+        rig_index = Some(index);
+        true
+    });
+    match rig_index {
+        Some(index) => Ok((index, notes)),
+        None => Err(String::from("The character could not be added")),
+    }
+}
+
+/// Puts `image` on one of the extra maps (see `material::MapKind`) of the mesh at
+    /// `index` as one undo step, and returns its id. Refused, changing nothing, for an
+    /// unknown object, a locked object, an object that is not a mesh, or an image that
+    /// does not fit in `budget` bytes (see `make_room_for_image`).
+    pub fn set_object_map_with_budget(
+        &mut self,
+        index: usize,
+        kind: material::MapKind,
+        image: std::sync::Arc<texture::ImageData>,
+        budget: usize,
+    ) -> Result<u64, String> {
+        match self.objects.get(index) {
+            None => return Err(String::from("There is no such object")),
+            Some(object) if object.locked => return Err(String::from("The object is locked")),
+            Some(object) if object.kind != ObjectKind::Mesh => {
+                return Err(String::from("Only a mesh can wear an image"));
+            }
+            Some(_) => {}
+        }
+        self.make_room_for_image(image.byte_len(), budget)?;
+        self.next_image_id += 1;
+        let id = self.next_image_id;
+        self.change_with_undo(|scene| {
+            scene.images.push((id, image));
+            scene.objects[index].material.maps[kind.slot()] = Some(id);
+            scene.prune_unused_images();
+            true
+        });
+        Ok(id)
+    }
+
+    /// `set_object_map_with_budget` with Husk's own budget.
+    pub fn set_object_map(
+        &mut self,
+        index: usize,
+        kind: material::MapKind,
+        image: std::sync::Arc<texture::ImageData>,
+    ) -> Result<u64, String> {
+        self.set_object_map_with_budget(index, kind, image, texture::MAX_TOTAL_BYTES)
+    }
+
+    /// Takes the picture off one of the extra maps of the mesh at `index` as one undo
+    /// step. False, changing nothing, for an unknown object, a locked object, or a
+    /// map with no picture.
+    pub fn clear_object_map(&mut self, index: usize, kind: material::MapKind) -> bool {
+        let Some(object) = self.objects.get(index) else {
+            return false;
+        };
+        if object.locked || object.material.maps[kind.slot()].is_none() {
+            return false;
+        }
+        self.change_with_undo(|scene| {
+            scene.objects[index].material.maps[kind.slot()] = None;
+            scene.prune_unused_images();
+            true
+        })
+    }
+
     /// Sets the lens of the camera at `index`. False, changing nothing, if
-    /// there is no such object or it is not a camera.
+/// there is no such object or it is not a camera.
     pub fn set_camera(&mut self, index: usize, lens: camera::Camera) -> bool {
         match self.objects.get_mut(index) {
             Some(Object {
@@ -2152,6 +2511,141 @@ pub fn set_active_material(material: material::Material) -> Option<usize> {
     }
 }
 
+/// Puts `image` on the active object as one undo step (see
+/// `Scene::set_object_image`). Returns the object's index and the image's id.
+pub fn set_active_object_image(
+    image: std::sync::Arc<texture::ImageData>,
+) -> Result<(usize, u64), String> {
+    let mut guard = PROJECT.lock().unwrap();
+    let scene_index = guard.active_scene;
+    let scene = guard
+        .scenes
+        .get_mut(scene_index)
+        .ok_or_else(|| String::from("There is no scene"))?;
+    let index = scene.active_object;
+    let id = scene.set_object_image(index, image)?;
+    Ok((index, id))
+}
+
+/// Takes the image off the active object as one undo step. Returns the object's
+/// index, or None, changing nothing, when there was no image to take off.
+pub fn clear_active_object_image() -> Option<usize> {
+    let mut guard = PROJECT.lock().unwrap();
+    let scene_index = guard.active_scene;
+    let scene = guard.scenes.get_mut(scene_index)?;
+    let index = scene.active_object;
+    if scene.clear_object_image(index) {
+        Some(index)
+    } else {
+        None
+    }
+}
+
+/// Sets how the active mesh's image is repeated (`tiling`) and slid (`offset`),
+/// both held inside their range. Typing or scrubbing in quick succession is one
+/// undo step. Returns the object's index, or None, changing nothing, for a locked
+/// object or one that is not a mesh.
+pub fn set_active_object_mapping(tiling: [f32; 2], offset: [f32; 2]) -> Option<usize> {
+    let mut guard = PROJECT.lock().unwrap();
+    let scene_index = guard.active_scene;
+    let scene = guard.scenes.get_mut(scene_index)?;
+    let index = scene.active_object;
+    let editable = scene
+        .objects
+        .get(index)
+        .is_some_and(|object| !object.locked && object.kind == ObjectKind::Mesh);
+    if !editable {
+        return None;
+    }
+    scene.push_undo(Some("mapping"));
+    let mut material = scene.objects[index].material;
+    material.tiling = tiling;
+    material.offset = offset;
+    scene.set_material(index, material.clamped());
+    Some(index)
+}
+
+/// Puts `image` on one of the active object's extra maps as one undo step (see
+/// `Scene::set_object_map`). Returns the object's index and the image's id.
+pub fn set_active_object_map(
+    kind: material::MapKind,
+    image: std::sync::Arc<texture::ImageData>,
+) -> Result<(usize, u64), String> {
+    let mut guard = PROJECT.lock().unwrap();
+    let scene_index = guard.active_scene;
+    let scene = guard
+        .scenes
+        .get_mut(scene_index)
+        .ok_or_else(|| String::from("There is no scene"))?;
+    let index = scene.active_object;
+    let id = scene.set_object_map(index, kind, image)?;
+    Ok((index, id))
+}
+
+/// Takes the picture off one of the active object's extra maps as one undo step.
+/// Returns the object's index, or None, changing nothing, when there was none.
+pub fn clear_active_object_map(kind: material::MapKind) -> Option<usize> {
+    let mut guard = PROJECT.lock().unwrap();
+    let scene_index = guard.active_scene;
+    let scene = guard.scenes.get_mut(scene_index)?;
+    let index = scene.active_object;
+    if scene.clear_object_map(index, kind) {
+        Some(index)
+    } else {
+        None
+    }
+}
+
+/// Sets how strong the active mesh's normal map is and the colour it glows with
+/// (held inside their ranges). Typing or scrubbing in quick succession is one undo
+/// step. Returns the object's index, or None, changing nothing, for a locked object
+/// or one that is not a mesh.
+pub fn set_active_object_map_values(normal_strength: f32, emissive: [f32; 3]) -> Option<usize> {
+    let mut guard = PROJECT.lock().unwrap();
+    let scene_index = guard.active_scene;
+    let scene = guard.scenes.get_mut(scene_index)?;
+    let index = scene.active_object;
+    let editable = scene
+        .objects
+        .get(index)
+        .is_some_and(|object| !object.locked && object.kind == ObjectKind::Mesh);
+    if !editable {
+        return None;
+    }
+    scene.push_undo(Some("map_values"));
+    let mut look = scene.objects[index].material;
+    look.normal_strength = normal_strength;
+    look.emissive = emissive;
+    scene.set_material(index, look.clamped());
+    Some(index)
+}
+
+/// Adds a rigged character to the active scene (see
+/// `Scene::import_rigged_character`), with Husk's own picture memory budget.
+/// Returns the rig's index and what the user should be told.
+pub fn import_rigged_character(
+    name: &str,
+    skeleton: Skeleton,
+    parts: Vec<ImportedPart>,
+    images: &[Option<std::sync::Arc<texture::ImageData>>],
+) -> Result<(usize, Vec<String>), String> {
+    let mut guard = PROJECT.lock().unwrap();
+    if guard.scenes.is_empty() {
+        guard.scenes.push(Scene::default());
+        guard.active_scene = 0;
+    }
+    let scene_index = guard.active_scene;
+    let result = {
+        let scene = &mut guard.scenes[scene_index];
+        scene.import_rigged_character(name, skeleton, parts, images, texture::MAX_TOTAL_BYTES)
+    };
+    if result.is_ok() {
+        // A new active object leaves the mode, as picking another object does.
+        guard.mode = mode::ObjectMode::Object;
+    }
+    result
+}
+
 /// The active object's lens, if the active object is a camera.
 pub fn active_camera() -> Option<camera::Camera> {
     let guard = PROJECT.lock().unwrap();
@@ -2402,12 +2896,235 @@ let mut scene = Scene::default();
             base_color: [1.0, 0.0, 0.0],
             roughness: 0.9,
             metalness: 0.1,
+            ..material::Material::default()
         };
         assert!(scene.set_material(2, red));
         assert_eq!(scene.objects[2].material, red);
         assert_eq!(scene.objects[0].material, material::Material::default());
         assert_eq!(scene.objects[1].material, material::Material::default());
         assert!(!scene.set_material(9, red));
+    }
+
+    #[test]
+    fn a_map_goes_on_its_own_slot_and_a_picture_used_only_as_a_map_is_kept() {
+        let mut scene = scene_with(2, 0);
+        let normal = tiny_image("n", 2, 2);
+        let id = scene
+            .set_object_map_with_budget(1, material::MapKind::Normal, normal.clone(), 1_000_000)
+            .unwrap();
+        assert_eq!(scene.objects[1].material.maps[0], Some(id));
+        assert_eq!(scene.objects[1].material.image, None);
+        assert_eq!(scene.objects[1].material.maps[1], None);
+        assert!(std::sync::Arc::ptr_eq(scene.image(id).unwrap(), &normal));
+
+        // A picture on the base colour does not push the map's picture out.
+        let colour = scene
+            .set_object_image_with_budget(1, tiny_image("c", 2, 2), 1_000_000)
+            .unwrap();
+        assert_ne!(colour, id);
+        assert_eq!(scene.images.len(), 2);
+        let states = scene.draw_states();
+        assert!(states[1].maps[0].is_some());
+        assert!(states[1].maps[1].is_none());
+        assert!(states[1].image.is_some());
+
+        // Undo takes the base colour picture off, then the map's.
+        assert!(scene.undo());
+        assert_eq!(scene.images.len(), 1);
+        assert!(scene.undo());
+        assert!(scene.images.is_empty());
+        assert!(scene.redo());
+        assert_eq!(scene.objects[1].material.maps[0], Some(id));
+    }
+
+    #[test]
+    fn a_map_is_refused_for_a_locked_object_and_clearing_it_frees_the_picture() {
+        let mut scene = scene_with(3, 0);
+        scene.objects[1].locked = true;
+        scene.objects[2].kind = ObjectKind::Camera(camera::Camera::default());
+        for index in [1usize, 2, 9] {
+            let result = scene.set_object_map_with_budget(
+                index,
+                material::MapKind::Emissive,
+                tiny_image("e", 2, 2),
+                1_000_000,
+            );
+            assert!(result.is_err(), "object {index}");
+        }
+        assert!(scene.images.is_empty());
+        assert!(scene.undo_stack.is_empty());
+
+        let kind = material::MapKind::Occlusion;
+        scene
+            .set_object_map_with_budget(0, kind, tiny_image("o", 2, 2), 1_000_000)
+            .unwrap();
+        assert!(scene.clear_object_map(0, kind));
+        assert!(scene.images.is_empty());
+        // Nothing left to clear: no change, and no undo step.
+        let steps = scene.undo_stack.len();
+        assert!(!scene.clear_object_map(0, kind));
+        assert_eq!(scene.undo_stack.len(), steps);
+        assert!(scene.undo());
+        assert!(scene.objects[0].material.maps[kind.slot()].is_some());
+    }
+
+    #[test]
+    fn an_image_goes_on_one_object_and_undo_takes_it_off_and_redo_brings_it_back() {
+        let mut scene = scene_with(2, 0);
+        let image = tiny_image("a", 2, 2);
+        let id = scene
+            .set_object_image_with_budget(1, image.clone(), 1_000_000)
+            .unwrap();
+        assert_eq!(scene.objects[1].material.image, Some(id));
+        assert_eq!(scene.objects[0].material.image, None);
+        assert!(std::sync::Arc::ptr_eq(scene.image(id).unwrap(), &image));
+
+        assert!(scene.undo());
+        assert_eq!(scene.objects[1].material.image, None);
+        assert!(scene.image(id).is_none());
+        assert!(scene.images.is_empty());
+
+        assert!(scene.redo());
+        assert_eq!(scene.objects[1].material.image, Some(id));
+        // Redo brings back the very same pixels, not a copy.
+        assert!(std::sync::Arc::ptr_eq(scene.image(id).unwrap(), &image));
+    }
+
+    fn tiny_image(name: &str, width: u32, height: u32) -> std::sync::Arc<texture::ImageData> {
+        std::sync::Arc::new(
+            texture::ImageData::from_rgba(name, width, height, vec![200; (width * height * 4) as usize])
+                .unwrap(),
+        )
+    }
+
+    #[test]
+    fn an_image_is_refused_for_a_locked_object_a_camera_and_an_unknown_object() {
+        let mut scene = scene_with(3, 0);
+        scene.objects[1].locked = true;
+        scene.objects[2].kind = ObjectKind::Camera(camera::Camera::default());
+        for index in [1usize, 2, 9] {
+            let result =
+                scene.set_object_image_with_budget(index, tiny_image("a", 2, 2), 1_000_000);
+            assert!(result.is_err(), "object {index}");
+        }
+        assert!(scene.images.is_empty());
+        assert!(scene.undo_stack.is_empty());
+        assert!(scene
+            .objects
+            .iter()
+            .all(|object| object.material.image.is_none()));
+    }
+
+    #[test]
+    fn an_image_over_the_memory_budget_is_refused_and_nothing_changes() {
+        let mut scene = scene_with(2, 0);
+        // 4 x 4 pixels at 4 bytes each is 64 bytes; the budget holds one of them.
+        assert!(scene
+            .set_object_image_with_budget(1, tiny_image("a", 4, 4), 100)
+            .is_ok());
+        let steps = scene.undo_stack.len();
+        let refused = scene.set_object_image_with_budget(0, tiny_image("b", 4, 4), 100);
+        assert!(refused.is_err());
+        assert!(refused.unwrap_err().contains("memory"));
+        assert_eq!(scene.images.len(), 1);
+        assert_eq!(scene.undo_stack.len(), steps);
+        assert_eq!(scene.objects[0].material.image, None);
+    }
+
+    #[test]
+    fn old_undo_steps_are_dropped_when_their_images_would_use_up_the_budget() {
+        let mut scene = scene_with(2, 0);
+        // 5 x 5 pixels at 4 bytes each is 100 bytes; the budget holds two.
+        let first = scene
+            .set_object_image_with_budget(1, tiny_image("a", 5, 5), 200)
+            .unwrap();
+        let second = scene
+            .set_object_image_with_budget(1, tiny_image("b", 5, 5), 200)
+            .unwrap();
+        assert_eq!(scene.undo_stack.len(), 2);
+        // The first image is only in the history now. A third would make three
+        // 100 byte images pinned, so the oldest steps go.
+        let third = scene
+            .set_object_image_with_budget(1, tiny_image("c", 5, 5), 200)
+            .unwrap();
+        assert_eq!(scene.objects[1].material.image, Some(third));
+        assert_eq!(scene.undo_stack.len(), 1);
+        assert!(scene.undo());
+        assert_eq!(scene.objects[1].material.image, Some(second));
+        assert!(scene.image(first).is_none());
+        // The first image's step is gone for good.
+        assert!(!scene.undo());
+    }
+
+    #[test]
+    fn a_duplicate_shares_its_originals_image_and_deleting_both_drops_it() {
+        let mut scene = scene_with(3, 0);
+        let mut mesh = crate::geometry::mesh::MeshData::default();
+        mesh.positions = vec![[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]];
+        mesh.normals = vec![[0.0, 0.0, 1.0]; 3];
+        mesh.indices = vec![0, 1, 2];
+        assert!(scene.set_mesh(2, std::sync::Arc::new(mesh)));
+        let id = scene
+            .set_object_image_with_budget(2, tiny_image("a", 2, 2), 1_000_000)
+            .unwrap();
+        let copy = scene.duplicate_object(2).expect("it has a mesh");
+        assert_eq!(scene.objects[copy].material.image, Some(id));
+        assert_eq!(scene.images.len(), 1);
+
+        // One of the two goes: the image stays for the other.
+        assert!(scene.remove_object(copy));
+        assert_eq!(scene.images.len(), 1);
+        // The last one goes: nothing keeps the image alive.
+        assert!(scene.remove_object(2));
+        assert!(scene.images.is_empty());
+    }
+
+    #[test]
+    fn undoing_a_delete_brings_the_image_back() {
+        let mut scene = scene_with(3, 0);
+        let image = tiny_image("a", 2, 2);
+        let id = scene
+            .set_object_image_with_budget(2, image.clone(), 1_000_000)
+            .unwrap();
+        assert!(scene.change_with_undo(|scene| scene.remove_object(2)));
+        assert!(scene.images.is_empty());
+        assert!(scene.undo());
+        assert_eq!(scene.objects[2].material.image, Some(id));
+        assert!(std::sync::Arc::ptr_eq(scene.image(id).unwrap(), &image));
+    }
+
+    #[test]
+    fn clearing_an_image_frees_it_and_undo_brings_it_back() {
+        let mut scene = scene_with(2, 0);
+        let id = scene
+            .set_object_image_with_budget(1, tiny_image("a", 2, 2), 1_000_000)
+            .unwrap();
+        assert!(scene.clear_object_image(1));
+        assert_eq!(scene.objects[1].material.image, None);
+        assert!(scene.images.is_empty());
+        // Nothing left to clear: no change, and no undo step.
+        let steps = scene.undo_stack.len();
+        assert!(!scene.clear_object_image(1));
+        assert_eq!(scene.undo_stack.len(), steps);
+        assert!(scene.undo());
+        assert_eq!(scene.objects[1].material.image, Some(id));
+    }
+
+    #[test]
+    fn animating_the_colour_keeps_the_image_and_its_mapping() {
+        let mut scene = scene_with(1, 0);
+        let object = &mut scene.objects[0];
+        object.material.image = Some(7);
+        object.material.tiling = [2.0, 3.0];
+        object.material.offset = [0.25, 0.5];
+        object.key_channels(0.0);
+        object.material.base_color = [0.1, 0.2, 0.3];
+        object.key_channels(2.0);
+        object.material.base_color = [0.9, 0.9, 0.9];
+        assert!(object.apply_channels(1.0));
+        assert_eq!(object.material.image, Some(7));
+        assert_eq!(object.material.tiling, [2.0, 3.0]);
+        assert_eq!(object.material.offset, [0.25, 0.5]);
     }
 
     #[test]
@@ -3673,6 +4390,193 @@ fn box_mesh(
             .map(|state| state.casts_shadow)
             .collect();
         assert_eq!(flags, vec![true, false, false, false]);
+    }
+
+    #[test]
+    fn an_imported_character_is_a_rig_with_one_bound_part_for_each_material_that_share_their_picture() {
+        let mut scene = scene_with(1, 0);
+        let image = tiny_image("atlas", 4, 4);
+        let (skeleton, parts) = character_parts();
+        let (rig, notes) = scene
+            .import_rigged_character("Hero", skeleton, parts, &[Some(image.clone())], 1_000_000)
+            .unwrap();
+        assert!(notes.is_empty(), "{notes:?}");
+        assert_eq!(rig, 1);
+        assert_eq!(scene.objects.len(), 4);
+        assert_eq!(scene.active_object, 1);
+
+        let rig_object = &scene.objects[1];
+        assert_eq!(rig_object.kind, ObjectKind::Rig);
+        assert_eq!(rig_object.name, "Hero");
+        assert_eq!(rig_object.skeleton.bones.len(), 2);
+        assert_eq!(rig_object.pose.rotations.len(), 2);
+        // A marker, so the rig can be clicked.
+        assert!(rig_object.mesh.is_some());
+
+        for part in [2usize, 3] {
+            let object = &scene.objects[part];
+            assert_eq!(object.kind, ObjectKind::Mesh);
+            assert_eq!(object.skin, Some(rig_object.id));
+            assert_eq!(scene.parent_of(part), Some(1));
+            assert_eq!(object.weights.as_ref().unwrap().len(), 3);
+            assert!(scene.skin_matrices_for(part).is_some());
+        }
+        assert_eq!(scene.objects[2].name, "Cloth");
+        assert_eq!(scene.objects[2].material.base_color, [1.0, 0.5, 0.5]);
+        assert_eq!(scene.objects[3].material.base_color, [0.25, 0.5, 0.5]);
+
+        // Both parts wear the same picture, which is held once.
+        assert_eq!(scene.images.len(), 1);
+        let id = scene.objects[2].material.image.expect("the first part wears it");
+        assert_eq!(scene.objects[3].material.image, Some(id));
+        assert!(std::sync::Arc::ptr_eq(scene.image(id).unwrap(), &image));
+
+        // The whole character is one undo step, and redo brings it back.
+        assert!(scene.undo());
+        assert_eq!(scene.objects.len(), 1);
+        assert!(scene.images.is_empty());
+        assert!(scene.redo());
+        assert_eq!(scene.objects.len(), 4);
+        assert_eq!(scene.images.len(), 1);
+        assert!(std::sync::Arc::ptr_eq(scene.image(id).unwrap(), &image));
+    }
+
+    #[test]
+    fn an_imported_static_model_is_a_group_of_unskinned_parts_that_share_their_picture() {
+        let mut scene = scene_with(1, 0);
+        let (_, mut parts) = character_parts();
+        for part in parts.iter_mut() {
+            part.weights.clear();
+        }
+        let (group, notes) = scene
+            .import_rigged_character(
+                "Prop",
+                Skeleton::default(),
+                parts,
+                &[Some(tiny_image("atlas", 4, 4))],
+                1_000_000,
+            )
+            .unwrap();
+        assert!(notes.is_empty(), "{notes:?}");
+        assert_eq!(scene.objects.len(), 4);
+        // The group is an empty rig: no bones, a marker to click.
+        assert_eq!(scene.objects[group].kind, ObjectKind::Rig);
+        assert!(scene.objects[group].skeleton.bones.is_empty());
+        for part in [2usize, 3] {
+            let object = &scene.objects[part];
+            assert_eq!(object.kind, ObjectKind::Mesh);
+            assert_eq!(object.skin, None);
+            assert!(object.weights.is_none());
+            assert_eq!(scene.parent_of(part), Some(group));
+            assert!(scene.skin_matrices_for(part).is_none());
+        }
+        // Moving the group moves the parts, and the picture is held once.
+        scene.objects[group].transform.translation = glam::Vec3::new(3.0, 0.0, 0.0);
+        let at = scene.world_matrix(2).transform_point3(glam::Vec3::ZERO);
+        assert!((at - glam::Vec3::new(3.0, 0.0, 0.0)).length() < 1e-5);
+        assert_eq!(scene.images.len(), 1);
+        assert!(scene.undo());
+        assert_eq!(scene.objects.len(), 1);
+    }
+
+    #[test]
+    fn a_picture_that_does_not_fit_the_memory_budget_is_left_out_and_the_parts_still_come_in() {
+        let mut scene = scene_with(1, 0);
+        let (skeleton, parts) = character_parts();
+        // The picture is 64 bytes and the budget 10.
+        let (_, notes) = scene
+            .import_rigged_character("Hero", skeleton, parts, &[Some(tiny_image("a", 4, 4))], 10)
+            .unwrap();
+        assert!(notes.iter().any(|note| note.contains("left out")), "{notes:?}");
+        assert_eq!(scene.objects.len(), 4);
+        assert!(scene.images.is_empty());
+        assert_eq!(scene.objects[2].material.image, None);
+        assert_eq!(scene.objects[3].material.image, None);
+        // A picture that could not be read is not an error either.
+        let mut other = scene_with(1, 0);
+        let (skeleton, parts) = character_parts();
+        assert!(other
+            .import_rigged_character("Hero", skeleton, parts, &[None], 1_000_000)
+            .is_ok());
+        assert!(other.images.is_empty());
+    }
+
+    #[test]
+    fn a_character_that_makes_no_sense_is_refused_and_nothing_changes() {
+        let unchanged = |scene: &Scene| {
+            assert_eq!(scene.objects.len(), 1);
+            assert!(scene.undo_stack.is_empty());
+            assert!(scene.images.is_empty());
+        };
+        let image = [Some(tiny_image("a", 4, 4))];
+
+        // A rig with no bones.
+        let mut scene = scene_with(1, 0);
+        let (_, parts) = character_parts();
+        assert!(scene
+            .import_rigged_character("Hero", Skeleton::default(), parts, &image, 1_000_000)
+            .is_err());
+        unchanged(&scene);
+
+        // No parts.
+        let (skeleton, _) = character_parts();
+        assert!(scene
+            .import_rigged_character("Hero", skeleton, Vec::new(), &image, 1_000_000)
+            .is_err());
+        unchanged(&scene);
+
+        // Weights for the wrong number of points.
+        let (skeleton, mut parts) = character_parts();
+        parts[1].weights.pop();
+        assert!(scene
+            .import_rigged_character("Hero", skeleton, parts, &image, 1_000_000)
+            .is_err());
+        unchanged(&scene);
+
+        // A part with no shape.
+        let (skeleton, mut parts) = character_parts();
+        parts[0].mesh = crate::geometry::mesh::MeshData::default();
+        parts[0].weights.clear();
+        assert!(scene
+            .import_rigged_character("Hero", skeleton, parts, &image, 1_000_000)
+            .is_err());
+        unchanged(&scene);
+    }
+
+    /// A rig of two bones and two parts, "Cloth" and "Skin", each one triangle
+    /// weighted to both bones, and each wearing picture 0.
+    fn character_parts() -> (Skeleton, Vec<ImportedPart>) {
+        let mut skeleton = Skeleton::default();
+        let root = skeleton.add_bone("root", None, glam::Vec3::ZERO);
+        skeleton.add_bone("arm", Some(root), glam::Vec3::new(0.0, 1.0, 0.0));
+        let triangle = || {
+            let mut mesh = crate::geometry::mesh::MeshData::default();
+            mesh.positions = vec![[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]];
+            mesh.normals = vec![[0.0, 0.0, 1.0]; 3];
+            mesh.uvs = vec![[0.0, 0.0], [1.0, 0.0], [0.0, 1.0]];
+            mesh.indices = vec![0, 1, 2];
+            mesh
+        };
+        let weights = || {
+            vec![
+                VertexWeights {
+                    joint_indices: [0, 1, 0, 0],
+                    weights: [0.5, 0.5, 0.0, 0.0],
+                };
+                3
+            ]
+        };
+        let part = |name: &str, red: f32| ImportedPart {
+            name: name.to_string(),
+            mesh: triangle(),
+            weights: weights(),
+            material: material::Material {
+                base_color: [red, 0.5, 0.5],
+                ..material::Material::default()
+            },
+            image: Some(0),
+        };
+        (skeleton, vec![part("Cloth", 1.0), part("Skin", 0.25)])
     }
 
     #[test]

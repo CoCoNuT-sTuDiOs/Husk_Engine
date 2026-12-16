@@ -98,6 +98,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   List<bool> dco_decode_list_bool(dynamic raw);
 
   @protected
+  List<ObjectMapSlot> dco_decode_list_object_map_slot(dynamic raw);
+
+  @protected
   List<(double, double)?> dco_decode_list_opt_box_autoadd_record_f_32_f_32(
     dynamic raw,
   );
@@ -121,7 +124,16 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   ObjectLight dco_decode_object_light(dynamic raw);
 
   @protected
+  ObjectMapSlot dco_decode_object_map_slot(dynamic raw);
+
+  @protected
+  ObjectMaps dco_decode_object_maps(dynamic raw);
+
+  @protected
   ObjectMaterial dco_decode_object_material(dynamic raw);
+
+  @protected
+  ObjectTexture dco_decode_object_texture(dynamic raw);
 
   @protected
   ObjectTransform dco_decode_object_transform(dynamic raw);
@@ -349,6 +361,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   List<bool> sse_decode_list_bool(SseDeserializer deserializer);
 
   @protected
+  List<ObjectMapSlot> sse_decode_list_object_map_slot(
+    SseDeserializer deserializer,
+  );
+
+  @protected
   List<(double, double)?> sse_decode_list_opt_box_autoadd_record_f_32_f_32(
     SseDeserializer deserializer,
   );
@@ -376,7 +393,16 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   ObjectLight sse_decode_object_light(SseDeserializer deserializer);
 
   @protected
+  ObjectMapSlot sse_decode_object_map_slot(SseDeserializer deserializer);
+
+  @protected
+  ObjectMaps sse_decode_object_maps(SseDeserializer deserializer);
+
+  @protected
   ObjectMaterial sse_decode_object_material(SseDeserializer deserializer);
+
+  @protected
+  ObjectTexture sse_decode_object_texture(SseDeserializer deserializer);
 
   @protected
   ObjectTransform sse_decode_object_transform(SseDeserializer deserializer);
@@ -652,6 +678,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   void sse_encode_list_bool(List<bool> self, SseSerializer serializer);
 
   @protected
+  void sse_encode_list_object_map_slot(
+    List<ObjectMapSlot> self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_list_opt_box_autoadd_record_f_32_f_32(
     List<(double, double)?> self,
     SseSerializer serializer,
@@ -691,10 +723,19 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   void sse_encode_object_light(ObjectLight self, SseSerializer serializer);
 
   @protected
+  void sse_encode_object_map_slot(ObjectMapSlot self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_object_maps(ObjectMaps self, SseSerializer serializer);
+
+  @protected
   void sse_encode_object_material(
     ObjectMaterial self,
     SseSerializer serializer,
   );
+
+  @protected
+  void sse_encode_object_texture(ObjectTexture self, SseSerializer serializer);
 
   @protected
   void sse_encode_object_transform(

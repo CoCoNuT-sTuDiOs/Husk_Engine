@@ -74,6 +74,11 @@ struct SceneUniform {
     normal_matrix: [[f32; 4]; 4],
     light_dir: [f32; 4],
     light_color: [f32; 4],
+    /// The emissive colour (red, green, blue) and how strong the normal map is (0 for
+    /// none).
+    emission_params: [f32; 4],
+    /// How the base colour image is mapped: tiling along u and v, then offset.
+    texture_params: [f32; 4],
     base_color: [f32; 4],
     material: [f32; 4],
     camera_pos: [f32; 4],
@@ -383,6 +388,15 @@ struct RenderObject {
     /// Whether the skin is blended with dual quaternions instead of matrices.
     preserve_volume: bool,
     bone_bind_group: wgpu::BindGroup,
+    /// The emissive colour and the strength of the normal map (see
+    /// `SceneUniform::emission_params`).
+    emission_params: [f32; 4],
+    /// The ids of the pictures on the extra maps (see `MapKind`), in slot order.
+    map_ids: [Option<u64>; 5],
+    /// How the base colour image is mapped (see `SceneUniform::texture_params`).
+    texture_params: [f32; 4],
+    /// The id of the image the object wears, if any (see `Renderer::set_object_image`).
+    image_id: Option<u64>,
     mesh_data: std::sync::Arc<crate::geometry::mesh::MeshData>,
     model: glam::Mat4,
     base_color: [f32; 4],
@@ -464,6 +478,316 @@ fn lights_for_shadows(
             (transform, light)
         })
         .collect()
+}
+
+/// How much GPU memory images that no object wears may keep before they are
+/// let go.
+const IMAGE_CACHE_KEEP_BYTES: usize = 128 * 1024 * 1024;
+
+/// The GPU copy of one image: its texture with every smaller copy (mipmap).
+struct ImageGpu {
+    #[allow(dead_code)]
+    texture: wgpu::Texture,
+    view: wgpu::TextureView,
+    /// The pixels this is a copy of, to tell a different image that got the
+    /// same id (a project was opened) from the same one.
+    source: std::sync::Weak<crate::scene::texture::ImageData>,
+    bytes: usize,
+}
+
+/// A 1 by 1 white texture, worn by every object that has no image: multiplying
+/// by white changes nothing.
+fn make_white_texture(
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+) -> (wgpu::Texture, wgpu::TextureView) {
+    let texture = device.create_texture(&wgpu::TextureDescriptor {
+        label: Some("husk_white_texture"),
+        size: wgpu::Extent3d {
+            width: 1,
+            height: 1,
+            depth_or_array_layers: 1,
+        },
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format: wgpu::TextureFormat::Rgba8UnormSrgb,
+        usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+        view_formats: &[],
+    });
+    queue.write_texture(
+        wgpu::ImageCopyTexture {
+            texture: &texture,
+            mip_level: 0,
+            origin: wgpu::Origin3d::ZERO,
+            aspect: wgpu::TextureAspect::All,
+        },
+        &[255, 255, 255, 255],
+        wgpu::ImageDataLayout {
+            offset: 0,
+            bytes_per_row: Some(4),
+            rows_per_image: Some(1),
+        },
+        wgpu::Extent3d {
+            width: 1,
+            height: 1,
+            depth_or_array_layers: 1,
+        },
+    );
+    let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
+    (texture, view)
+}
+
+/// The one sampler every image uses: smooth, with the image repeating past its
+/// edges and blending between its smaller copies.
+fn make_image_sampler(device: &wgpu::Device) -> wgpu::Sampler {
+    device.create_sampler(&wgpu::SamplerDescriptor {
+        label: Some("husk_image_sampler"),
+        address_mode_u: wgpu::AddressMode::Repeat,
+        address_mode_v: wgpu::AddressMode::Repeat,
+        address_mode_w: wgpu::AddressMode::Repeat,
+        mag_filter: wgpu::FilterMode::Linear,
+        min_filter: wgpu::FilterMode::Linear,
+        mipmap_filter: wgpu::FilterMode::Linear,
+        ..Default::default()
+    })
+}
+
+/// The bind group of one object: its uniform, and the image it wears.
+fn object_bind_group(
+    device: &wgpu::Device,
+    layout: &wgpu::BindGroupLayout,
+    uniform_buffer: &wgpu::Buffer,
+    view: &wgpu::TextureView,
+    sampler: &wgpu::Sampler,
+) -> wgpu::BindGroup {
+    device.create_bind_group(&wgpu::BindGroupDescriptor {
+        label: Some("husk_object_bind_group"),
+        layout,
+        entries: &[
+            wgpu::BindGroupEntry {
+                binding: 0,
+                resource: uniform_buffer.as_entire_binding(),
+            },
+            wgpu::BindGroupEntry {
+                binding: 1,
+                resource: wgpu::BindingResource::TextureView(view),
+            },
+            wgpu::BindGroupEntry {
+                binding: 3,
+                resource: wgpu::BindingResource::TextureView(view),
+            },
+            wgpu::BindGroupEntry {
+                binding: 4,
+                resource: wgpu::BindingResource::TextureView(view),
+            },
+            wgpu::BindGroupEntry {
+                binding: 5,
+                resource: wgpu::BindingResource::TextureView(view),
+            },
+            wgpu::BindGroupEntry {
+                binding: 6,
+                resource: wgpu::BindingResource::TextureView(view),
+            },
+            wgpu::BindGroupEntry {
+                binding: 7,
+                resource: wgpu::BindingResource::TextureView(view),
+            },
+            wgpu::BindGroupEntry {
+                binding: 2,
+                resource: wgpu::BindingResource::Sampler(sampler),
+            },
+        ],
+    })
+}
+
+/// Puts an image on the GPU, with its smaller copies. A graphics card that runs
+/// out of memory or refuses the texture gives an Err with a message instead of
+/// stopping the program.
+fn upload_image(
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+    image: &std::sync::Arc<crate::scene::texture::ImageData>,
+) -> Result<ImageGpu, String> {
+    let limit = device.limits().max_texture_dimension_2d;
+    if image.width > limit || image.height > limit {
+        return Err(format!(
+            "This graphics card cannot hold an image of {} x {} pixels",
+            image.width, image.height
+        ));
+    }
+    let levels = image.mip_levels();
+    device.push_error_scope(wgpu::ErrorFilter::OutOfMemory);
+    device.push_error_scope(wgpu::ErrorFilter::Validation);
+    let texture = device.create_texture(&wgpu::TextureDescriptor {
+        label: Some("husk_image_texture"),
+        size: wgpu::Extent3d {
+            width: image.width,
+            height: image.height,
+            depth_or_array_layers: 1,
+        },
+        mip_level_count: 1 + levels.len() as u32,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format: wgpu::TextureFormat::Rgba8UnormSrgb,
+        usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+        view_formats: &[],
+    });
+    let write = |level: u32, width: u32, height: u32, pixels: &[u8]| {
+        queue.write_texture(
+            wgpu::ImageCopyTexture {
+                texture: &texture,
+                mip_level: level,
+                origin: wgpu::Origin3d::ZERO,
+                aspect: wgpu::TextureAspect::All,
+            },
+            pixels,
+            wgpu::ImageDataLayout {
+                offset: 0,
+                bytes_per_row: Some(width * 4),
+                rows_per_image: Some(height),
+            },
+            wgpu::Extent3d {
+                width,
+                height,
+                depth_or_array_layers: 1,
+            },
+        );
+    };
+    write(0, image.width, image.height, &image.pixels);
+    for (index, level) in levels.iter().enumerate() {
+        write(index as u32 + 1, level.width, level.height, &level.pixels);
+    }
+    let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
+    let validation = pollster::block_on(device.pop_error_scope());
+    let memory = pollster::block_on(device.pop_error_scope());
+    if let Some(error) = validation.or(memory) {
+        return Err(format!("The graphics card could not take the image: {error}"));
+    }
+    Ok(ImageGpu {
+        texture,
+        view,
+        source: std::sync::Arc::downgrade(image),
+        bytes: image.byte_len() / 3 * 4,
+    })
+}
+
+/// One texture of an object's bind group (bindings 3 to 7 are its extra maps).
+fn texture_layout_entry(binding: u32) -> wgpu::BindGroupLayoutEntry {
+    wgpu::BindGroupLayoutEntry {
+        binding,
+        visibility: wgpu::ShaderStages::FRAGMENT,
+        ty: wgpu::BindingType::Texture {
+            sample_type: wgpu::TextureSampleType::Float { filterable: true },
+            view_dimension: wgpu::TextureViewDimension::D2,
+            multisampled: false,
+        },
+        count: None,
+    }
+}
+
+/// The bind group of one object from the pictures it wears: its base colour, then
+/// its normal, roughness, metalness, occlusion and emissive maps.
+fn object_bind_group_views(
+    device: &wgpu::Device,
+    layout: &wgpu::BindGroupLayout,
+    uniform_buffer: &wgpu::Buffer,
+    views: [&wgpu::TextureView; 6],
+    sampler: &wgpu::Sampler,
+) -> wgpu::BindGroup {
+    let mut entries = vec![
+        wgpu::BindGroupEntry {
+            binding: 0,
+            resource: uniform_buffer.as_entire_binding(),
+        },
+        wgpu::BindGroupEntry {
+            binding: 2,
+            resource: wgpu::BindingResource::Sampler(sampler),
+        },
+    ];
+    for (slot, view) in views.into_iter().enumerate() {
+        entries.push(wgpu::BindGroupEntry {
+            binding: if slot == 0 { 1 } else { slot as u32 + 2 },
+            resource: wgpu::BindingResource::TextureView(view),
+        });
+    }
+    device.create_bind_group(&wgpu::BindGroupDescriptor {
+        label: Some("husk_object_bind_group"),
+        layout,
+        entries: &entries,
+    })
+}
+
+/// Puts a picture that holds numbers (a normal, roughness, metalness or occlusion
+/// map) on the GPU, read as it is and not as colours, with its smaller copies. A
+/// graphics card that runs out of memory or refuses the texture gives an Err with a
+/// message instead of stopping the program.
+fn upload_linear_image(
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+    image: &std::sync::Arc<crate::scene::texture::ImageData>,
+) -> Result<ImageGpu, String> {
+    let limit = device.limits().max_texture_dimension_2d;
+    if image.width > limit || image.height > limit {
+        return Err(format!(
+            "This graphics card cannot hold an image of {} x {} pixels",
+            image.width, image.height
+        ));
+    }
+    let levels = image.mip_levels_linear();
+    device.push_error_scope(wgpu::ErrorFilter::OutOfMemory);
+    device.push_error_scope(wgpu::ErrorFilter::Validation);
+    let texture = device.create_texture(&wgpu::TextureDescriptor {
+        label: Some("husk_map_texture"),
+        size: wgpu::Extent3d {
+            width: image.width,
+            height: image.height,
+            depth_or_array_layers: 1,
+        },
+        mip_level_count: 1 + levels.len() as u32,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format: wgpu::TextureFormat::Rgba8Unorm,
+        usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+        view_formats: &[],
+    });
+    let write = |level: u32, width: u32, height: u32, pixels: &[u8]| {
+        queue.write_texture(
+            wgpu::ImageCopyTexture {
+                texture: &texture,
+                mip_level: level,
+                origin: wgpu::Origin3d::ZERO,
+                aspect: wgpu::TextureAspect::All,
+            },
+            pixels,
+            wgpu::ImageDataLayout {
+                offset: 0,
+                bytes_per_row: Some(width * 4),
+                rows_per_image: Some(height),
+            },
+            wgpu::Extent3d {
+                width,
+                height,
+                depth_or_array_layers: 1,
+            },
+        );
+    };
+    write(0, image.width, image.height, &image.pixels);
+    for (index, level) in levels.iter().enumerate() {
+        write(index as u32 + 1, level.width, level.height, &level.pixels);
+    }
+    let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
+    let validation = pollster::block_on(device.pop_error_scope());
+    let memory = pollster::block_on(device.pop_error_scope());
+    if let Some(error) = validation.or(memory) {
+        return Err(format!("The graphics card could not take the image: {error}"));
+    }
+    Ok(ImageGpu {
+        texture,
+        view,
+        source: std::sync::Arc::downgrade(image),
+        bytes: image.byte_len() / 3 * 4,
+    })
 }
 
 pub struct Renderer {
@@ -552,6 +876,17 @@ pub struct Renderer {
     shadows_drawn: bool,
     /// Whether every object is drawn with the UV checker (see `set_uv_checker`).
     uv_checker: bool,
+    /// The 1 by 1 white texture objects without an image wear, and the sampler
+    /// every image uses.
+    #[allow(dead_code)]
+    white_texture: wgpu::Texture,
+    white_view: wgpu::TextureView,
+    image_sampler: wgpu::Sampler,
+    /// The GPU copy of every image an object wears, by the image's id.
+    image_cache: std::collections::HashMap<u64, ImageGpu>,
+    /// The GPU copy of every picture used as a normal, roughness, metalness or
+    /// occlusion map (read as numbers, not colours), by the picture's id.
+    linear_cache: std::collections::HashMap<u64, ImageGpu>,
 }
 
 const BYTES_PER_PIXEL: u32 = 4;
@@ -690,8 +1025,39 @@ async fn new_async(
         let bind_group_layout =
             device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
                 label: Some("husk_scene_bind_group_layout"),
-                entries: &[wgpu::BindGroupLayoutEntry {
-                    binding: 0,
+                entries: &[
+                    wgpu::BindGroupLayoutEntry {
+                        binding: 1,
+                        visibility: wgpu::ShaderStages::FRAGMENT,
+                        ty: wgpu::BindingType::Texture {
+                            sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                            view_dimension: wgpu::TextureViewDimension::D2,
+                            multisampled: false,
+                        },
+                        count: None,
+                    },
+                    wgpu::BindGroupLayoutEntry {
+                        binding: 2,
+                        visibility: wgpu::ShaderStages::FRAGMENT,
+                        ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+                        count: None,
+                    },
+                    texture_layout_entry(3),
+                    texture_layout_entry(4),
+                    texture_layout_entry(5),
+                    texture_layout_entry(6),
+                    wgpu::BindGroupLayoutEntry {
+                        binding: 7,
+                        visibility: wgpu::ShaderStages::FRAGMENT,
+                        ty: wgpu::BindingType::Texture {
+                            sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                            view_dimension: wgpu::TextureViewDimension::D2,
+                            multisampled: false,
+                        },
+                        count: None,
+                    },
+                    wgpu::BindGroupLayoutEntry {
+                binding: 0,
                     visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
                     ty: wgpu::BindingType::Buffer {
                         ty: wgpu::BufferBindingType::Uniform,
@@ -727,6 +1093,8 @@ async fn new_async(
                 }],
             });
 
+    let (white_texture, white_view) = make_white_texture(&device, &queue);
+        let image_sampler = make_image_sampler(&device);
         let lights_bind_group_layout =
             device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
                 label: Some("husk_lights_bind_group_layout"),
@@ -1129,6 +1497,34 @@ let pipeline = make_pipeline(1);
             entries: &[wgpu::BindGroupEntry {
                 binding: 0,
                 resource: ground_buffer.as_entire_binding(),
+            },
+            wgpu::BindGroupEntry {
+                binding: 1,
+                resource: wgpu::BindingResource::TextureView(&white_view),
+            },
+            wgpu::BindGroupEntry {
+                binding: 3,
+                resource: wgpu::BindingResource::TextureView(&white_view),
+            },
+            wgpu::BindGroupEntry {
+                binding: 4,
+                resource: wgpu::BindingResource::TextureView(&white_view),
+            },
+            wgpu::BindGroupEntry {
+                binding: 5,
+                resource: wgpu::BindingResource::TextureView(&white_view),
+            },
+            wgpu::BindGroupEntry {
+                binding: 6,
+                resource: wgpu::BindingResource::TextureView(&white_view),
+            },
+            wgpu::BindGroupEntry {
+                binding: 7,
+                resource: wgpu::BindingResource::TextureView(&white_view),
+            },
+            wgpu::BindGroupEntry {
+                binding: 2,
+                resource: wgpu::BindingResource::Sampler(&image_sampler),
             }],
         });
         let shadow_gpu = ShadowGpu {
@@ -1342,7 +1738,9 @@ let grid_pipeline = make_grid_pipeline(1);
                 (longest_side * 0.5 / (std::f32::consts::FRAC_PI_4 * 0.5).tan()) * 1.25;
         }
 
-        let first_object = Self::create_object(
+        let first_object = Self::create_object_with_textures(
+            &white_view,
+            &image_sampler,
             &device,
             &bind_group_layout,
             &bone_bind_group_layout,
@@ -1412,15 +1810,22 @@ let grid_pipeline = make_grid_pipeline(1);
             shadow_lights: Mutex::new(bytemuck::Zeroable::zeroed()),
             shadows_dirty: AtomicBool::new(true),
             shadows_drawn: false,
-            uv_checker:false,
+            uv_checker: false,
+            white_texture,
+            white_view,
+            image_sampler,
+            image_cache: std::collections::HashMap::new(),
+            linear_cache: std::collections::HashMap::new(),
         }
         }
 
     /// Builds the GPU resources for one drawable object: its own geometry,
     /// its own uniform (carrying its placement and colour) and its own
     /// bone matrices, starting at the plain no-skin defaults.
-    fn create_object(
-        device: &wgpu::Device,
+fn create_object_with_textures(
+        white_view: &wgpu::TextureView,
+        sampler: &wgpu::Sampler,
+       device: &wgpu::Device,
         bind_group_layout: &wgpu::BindGroupLayout,
         bone_bind_group_layout: &wgpu::BindGroupLayout,
         mesh: impl Into<std::sync::Arc<crate::geometry::mesh::MeshData>>,
@@ -1441,6 +1846,34 @@ let grid_pipeline = make_grid_pipeline(1);
             entries: &[wgpu::BindGroupEntry {
                 binding: 0,
                 resource: uniform_buffer.as_entire_binding(),
+            },
+            wgpu::BindGroupEntry {
+                binding: 1,
+                resource: wgpu::BindingResource::TextureView(white_view),
+            },
+            wgpu::BindGroupEntry {
+                binding: 3,
+                resource: wgpu::BindingResource::TextureView(white_view),
+            },
+            wgpu::BindGroupEntry {
+                binding: 4,
+                resource: wgpu::BindingResource::TextureView(white_view),
+            },
+            wgpu::BindGroupEntry {
+                binding: 5,
+                resource: wgpu::BindingResource::TextureView(white_view),
+            },
+            wgpu::BindGroupEntry {
+                binding: 6,
+                resource: wgpu::BindingResource::TextureView(white_view),
+            },
+            wgpu::BindGroupEntry {
+                binding: 7,
+                resource: wgpu::BindingResource::TextureView(white_view),
+            },
+            wgpu::BindGroupEntry {
+                binding: 2,
+                resource: wgpu::BindingResource::Sampler(sampler),
             }],
         });
 
@@ -1520,6 +1953,10 @@ let grid_pipeline = make_grid_pipeline(1);
             base_color,
             material: [0.4, 0.2, 0.0, 0.0],
             casts_shadow: true,
+            texture_params: [1.0, 1.0, 0.0, 0.0],
+            image_id: None,
+            emission_params: [0.0; 4],
+            map_ids: [None; 5],
         }
         }
 
@@ -1689,7 +2126,9 @@ let grid_pipeline = make_grid_pipeline(1);
         base_color: [f32; 4],
     ) -> usize {
         self.shadows_dirty.store(true, Ordering::Relaxed);
-        let object = Self::create_object(
+        let object = Self::create_object_with_textures(
+            &self.white_view,
+            &self.image_sampler,
             &self.device,
             &self.bind_group_layout,
             &self.bone_bind_group_layout,
@@ -2041,6 +2480,8 @@ let grid_pipeline = make_grid_pipeline(1);
                 light_dir,
                 light_color: [1.0, 1.0, 1.0, 1.0],
                 base_color: object.base_color,
+                texture_params: object.texture_params,
+                emission_params: object.emission_params,
                     material: [
                     object.material[0],
                     object.material[1],
@@ -2068,6 +2509,8 @@ let grid_pipeline = make_grid_pipeline(1);
             light_dir,
             light_color: [1.0, 1.0, 1.0, 1.0],
             base_color: [0.0, 0.0, 0.0, 1.0],
+            emission_params: [0.0; 4],
+            texture_params: [1.0, 1.0, 0.0, 0.0],
             material: [0.0, 0.0, 0.0, 0.0],
             camera_pos: [eye.x, eye.y, eye.z, 1.0],
         };
@@ -2373,6 +2816,177 @@ let grid_pipeline = make_grid_pipeline(1);
         }
     }
 
+    /// Makes sure the GPU has the image with `id`. An image already there is
+    /// not sent again; a different image that got the same id (a project was
+    /// opened) replaces it.
+    fn ensure_image(
+        &mut self,
+        id: u64,
+        image: &std::sync::Arc<crate::scene::texture::ImageData>,
+    ) -> Result<(), String> {
+        if let Some(gpu) = self.image_cache.get(&id) {
+            if std::sync::Weak::ptr_eq(&gpu.source, &std::sync::Arc::downgrade(image)) {
+                return Ok(());
+            }
+        }
+        let gpu = upload_image(&self.device, &self.queue, image)?;
+        self.image_cache.insert(id, gpu);
+        Ok(())
+    }
+
+    /// Lets go of the images on the GPU that no object wears: always with
+    /// `always`, and otherwise only when they hold a lot of memory (undo and
+    /// redo then need not send an image again).
+    fn prune_images(&mut self, always: bool) {
+        let used: std::collections::HashSet<u64> = self
+            .objects
+            .iter()
+            .flat_map(|object| {
+                std::iter::once(object.image_id)
+                    .chain(std::iter::once(object.map_ids[4]))
+                    .flatten()
+            })
+            .collect();
+        let total: usize = self.image_cache.values().map(|gpu| gpu.bytes).sum();
+        if always || total > IMAGE_CACHE_KEEP_BYTES {
+        self.image_cache.retain(|id, _| used.contains(id));
+            let used_linear: std::collections::HashSet<u64> = self
+                .objects
+                .iter()
+                .flat_map(|object| object.map_ids[..4].iter().copied().flatten())
+                .collect();
+            self.linear_cache.retain(|id, _| used_linear.contains(id));    
+        }
+    }
+
+    /// Puts an image (its id and pixels) on the object at `index`, or takes the
+    /// image off with None. An image the graphics card cannot take gives an Err
+    /// with a message and changes nothing.
+    pub fn set_object_image(
+        &mut self,
+        index: usize,
+        image: Option<(u64, std::sync::Arc<crate::scene::texture::ImageData>)>,
+    ) -> Result<(), String> {
+        if index >= self.objects.len() {
+            return Err(String::from("There is no such object"));
+        }
+        let id = match &image {
+            Some((id, data)) => {
+                self.ensure_image(*id, data)?;
+                Some(*id)
+            }
+            None => None,
+        };
+        let group = {
+            let view = match id.and_then(|id| self.image_cache.get(&id)) {
+                Some(gpu) => &gpu.view,
+                None => &self.white_view,
+            };
+            object_bind_group(
+                &self.device,
+                &self.bind_group_layout,
+                &self.objects[index].uniform_buffer,
+                view,
+                &self.image_sampler,
+            )
+        };
+        self.objects[index].bind_group = group;
+        self.objects[index].image_id = id;
+        self.refresh_object_bind_group(index);
+        self.prune_images(true);
+        Ok(())
+    }
+
+    /// Makes the object's bind group from the pictures it wears now: its base colour
+    /// and its extra maps. A map with no picture on the GPU shows the 1 by 1 white one.
+    fn refresh_object_bind_group(&mut self, index: usize) {
+        let group = {
+            let Some(object) = self.objects.get(index) else {
+                return;
+            };
+            let base = object
+                .image_id
+                .and_then(|id| self.image_cache.get(&id))
+                .map_or(&self.white_view, |gpu| &gpu.view);
+            let mut views: [&wgpu::TextureView; 6] = [
+                base,
+                &self.white_view,
+                &self.white_view,
+                &self.white_view,
+                &self.white_view,
+                &self.white_view,
+            ];
+            for kind in crate::scene::material::MapKind::ALL {
+                let slot = kind.slot();
+                let found = object.map_ids[slot].and_then(|id| {
+                    if kind.is_colour() {
+                        self.image_cache.get(&id)
+                    } else {
+                        self.linear_cache.get(&id)
+                    }
+                });
+                if let Some(gpu) = found {
+                    views[slot + 1] = &gpu.view;
+                }
+            }
+            object_bind_group_views(
+                &self.device,
+                &self.bind_group_layout,
+                &object.uniform_buffer,
+                views,
+                &self.image_sampler,
+            )
+        };
+        self.objects[index].bind_group = group;
+    }
+
+    /// Makes sure the GPU has the picture of an extra map: a colour map (emissive)
+    /// like a base colour picture, the others read as numbers.
+    fn ensure_map_image(
+        &mut self,
+        kind: crate::scene::material::MapKind,
+        id: u64,
+        image: &std::sync::Arc<crate::scene::texture::ImageData>,
+    ) -> Result<(), String> {
+        if kind.is_colour() {
+            return self.ensure_image(id, image);
+        }
+        if let Some(gpu) = self.linear_cache.get(&id) {
+            if std::sync::Weak::ptr_eq(&gpu.source, &std::sync::Arc::downgrade(image)) {
+                return Ok(());
+            }
+        }
+        let gpu = upload_linear_image(&self.device, &self.queue, image)?;
+        self.linear_cache.insert(id, gpu);
+        Ok(())
+    }
+
+    /// Puts a picture (its id and pixels) on one of the extra maps of the object at
+    /// `index`, or takes it off with None. A picture the graphics card cannot take
+    /// gives an Err with a message and changes nothing. (Call `set_object_material`
+    /// after, so the shader learns whether there is a normal map.)
+    pub fn set_object_map(
+        &mut self,
+        index: usize,
+        kind: crate::scene::material::MapKind,
+        image: Option<(u64, std::sync::Arc<crate::scene::texture::ImageData>)>,
+    ) -> Result<(), String> {
+        if index >= self.objects.len() {
+            return Err(String::from("There is no such object"));
+        }
+        let id = match &image {
+            Some((id, data)) => {
+                self.ensure_map_image(kind, *id, data)?;
+                Some(*id)
+            }
+            None => None,
+        };
+        self.objects[index].map_ids[kind.slot()] = id;
+        self.refresh_object_bind_group(index);
+        self.prune_images(true);
+        Ok(())
+    }
+
     /// Draws every object with the UV checker instead of its look: a grid that
     /// follows the texture coordinates, redder towards the right of the image
     /// and greener towards the bottom, to see an unwrap at a glance.
@@ -2576,7 +3190,9 @@ pub fn update_vertex_weights(&self, weights: &[crate::rig::skinning::VertexWeigh
         for state in states {
             let mesh = state.mesh.unwrap_or_default();
             let colour = state.material.base_color;
-            let mut object = Self::create_object(
+            let mut object = Self::create_object_with_textures(
+                &self.white_view,
+                &self.image_sampler,
                 &self.device,
                 &self.bind_group_layout,
                 &self.bone_bind_group_layout,
@@ -2586,9 +3202,36 @@ pub fn update_vertex_weights(&self, weights: &[crate::rig::skinning::VertexWeigh
             );
             object.material = state.material.shader_values();
             object.preserve_volume = state.preserve_volume;
+            object.texture_params = state.material.texture_values();
+            object.emission_params = state.material.emission_values();
+            for kind in crate::scene::material::MapKind::ALL {
+                let slot = kind.slot();
+                if let (Some(id), Some(data)) =
+                    (state.material.maps[slot], state.maps[slot].as_ref())
+                {
+                    if self.ensure_map_image(kind, id, data).is_ok() {
+                        object.map_ids[slot] = Some(id);
+                    }
+                }
+            }
+            if let (Some(id), Some(data)) = (state.material.image, state.image.as_ref()) {
+                if self.ensure_image(id, data).is_ok() {
+                    if let Some(gpu) = self.image_cache.get(&id) {
+                        object.bind_group = object_bind_group(
+                            &self.device,
+                            &self.bind_group_layout,
+                            &object.uniform_buffer,
+                            &gpu.view,
+                            &self.image_sampler,
+                        );
+                        object.image_id = Some(id);
+                    }
+                }
+            }
             object.casts_shadow = state.casts_shadow;
             self.objects.push(object);
             let index = self.objects.len() - 1;
+            self.refresh_object_bind_group(index);
             if let Some(weights) = &state.weights {
                 self.update_object_vertex_weights(index, weights);
             }
@@ -2597,6 +3240,7 @@ pub fn update_vertex_weights(&self, weights: &[crate::rig::skinning::VertexWeigh
             }
         }
         self.active_object = active.min(self.objects.len().saturating_sub(1));
+        self.prune_images(false);
     }
 
 pub fn set_object_bone_matrices(&self, index: usize, matrices: &[glam::Mat4]) {
@@ -3115,6 +3759,94 @@ mod tests {
     }
 
     #[test]
+    #[ignore]
+    fn an_image_lands_upright_and_unmirrored_on_a_plane_seen_from_above() {
+        // Top left red, top right green, bottom left blue, bottom right yellow.
+        let pixels = vec![
+            255, 0, 0, 255, 0, 255, 0, 255, //
+            0, 0, 255, 255, 255, 255, 0, 255,
+        ];
+        let image = std::sync::Arc::new(
+            crate::scene::texture::ImageData::from_rgba("quarters", 2, 2, pixels).unwrap(),
+        );
+        let mut renderer = Renderer::new_plain(64, 64, crate::geometry::shapes::plane(4.0));
+        renderer.show_grid = false;
+        assert!(renderer.set_standard_view("top"));
+        renderer.set_object_material(
+            0,
+            &crate::scene::material::Material {
+                base_color: [1.0, 1.0, 1.0],
+                roughness: 1.0,
+                metalness: 0.0,
+                ..crate::scene::material::Material::default()
+            },
+        );
+        renderer
+            .set_object_image(0, Some((1, image)))
+            .expect("the image goes to the graphics card");
+        renderer.render_frame();
+        let (width, _, frame) = renderer.last_frame_rgba().expect("a frame was drawn");
+        let at = |x: usize, y: usize| {
+            let i = (y * width as usize + x) * 4;
+            [frame[i] as i32, frame[i + 1] as i32, frame[i + 2] as i32]
+        };
+        let (top_left, top_right) = (at(19, 19), at(45, 19));
+        let (bottom_left, bottom_right) = (at(19, 45), at(45, 45));
+        assert!(top_left[0] > top_left[1] + 40 && top_left[0] > top_left[2] + 40, "{top_left:?}");
+        assert!(top_right[1] > top_right[0] + 40 && top_right[1] > top_right[2] + 40, "{top_right:?}");
+        assert!(bottom_left[2] > bottom_left[0] + 40 && bottom_left[2] > bottom_left[1] + 40, "{bottom_left:?}");
+        assert!(bottom_right[0] > bottom_right[2] + 40 && bottom_right[1] > bottom_right[2] + 40, "{bottom_right:?}");
+    }
+
+    #[test]
+    #[ignore]
+    fn a_normal_map_tilts_the_light_the_way_its_colours_say() {
+        use crate::scene::material::{MapKind, Material};
+        // A picture of one flat tilt: the colour (r, g, 205) is a normal leaning by
+        // (r, g) towards the right of the picture and towards its top.
+        let brightness = |tilt: [u8; 2], sun_turn_degrees: f32| -> i32 {
+            let pixels = [tilt[0], tilt[1], 205, 255].repeat(4);
+            let image = std::sync::Arc::new(
+                crate::scene::texture::ImageData::from_rgba("tilt", 2, 2, pixels).unwrap(),
+            );
+            let mut renderer = Renderer::new_plain(64, 64, crate::geometry::shapes::plane(4.0));
+            renderer.show_grid = false;
+            assert!(renderer.set_standard_view("top"));
+            let mut material = Material {
+                base_color: [1.0, 1.0, 1.0],
+                roughness: 1.0,
+                metalness: 0.0,
+                ..Material::default()
+            };
+            material.maps[MapKind::Normal.slot()] = Some(1);
+            renderer.set_object_material(0, &material);
+            renderer
+                .set_object_map(0, MapKind::Normal, Some((1, image)))
+                .expect("the map goes to the graphics card");
+            let mut turned = Transform::default();
+            turned.rotation = glam::Quat::from_rotation_y(sun_turn_degrees.to_radians());
+            let sun = Light {
+                kind: LightKind::Sun,
+                color: [1.0, 1.0, 1.0],
+                intensity: 3.0,
+            };
+            renderer.set_lights(&[(turned, sun)]);
+            renderer.render_frame();
+            let (width, _, frame) = renderer.last_frame_rgba().expect("a frame was drawn");
+            let at = (32 * width as usize + 32) * 4;
+            frame[at] as i32 + frame[at + 1] as i32 + frame[at + 2] as i32
+        };
+        // The sun shines from the right of the picture (+x): leaning right is lit.
+        let lit = brightness([255, 128], 90.0);
+        let dark = brightness([0, 128], 90.0);
+        assert!(lit > dark + 60, "leaning right {lit}, leaning left {dark}");
+        // The sun shines from the top of the picture (-z): leaning up is lit.
+        let lit = brightness([128, 255], 180.0);
+        let dark = brightness([128, 0], 180.0);
+        assert!(lit > dark + 60, "leaning up {lit}, leaning down {dark}");
+    }
+
+    #[test]
     fn an_empty_frame_has_no_address_to_read() {
         assert!(frame_address(&[]).is_null());
         let pixels = [1u8, 2, 3, 4];
@@ -3250,6 +3982,21 @@ mod tests {
         assert!(down.is_finite());
         let at_eye = spot_in_view(glam::Vec3::ONE, glam::Vec3::ONE, fov, 1.5, 0.7, 0.5, 0.5);
         assert!(at_eye.is_finite());
+    }
+
+    #[test]
+    fn the_scene_uniform_matches_the_layout_the_shader_expects() {
+        // Three matrices, then seven vec4s; the emission values are the third and the
+        // texture mapping the fourth.
+        assert_eq!(
+            std::mem::offset_of!(SceneUniform, emission_params),
+            3 * 64 + 2 * 16
+        );
+        assert_eq!(std::mem::size_of::<SceneUniform>(), 3 * 64 + 7 * 16);
+        assert_eq!(
+            std::mem::offset_of!(SceneUniform, texture_params),
+            3 * 64 + 3 * 16
+        );
     }
 
     #[test]

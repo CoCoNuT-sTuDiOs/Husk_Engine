@@ -201,6 +201,40 @@ Future<void> load(BuildContext context) async {
     if (context.mounted) showMessage(context, message);
   }
 
+/// Properties > Material > Open image: asks for a PNG or JPG picture and puts
+  /// it on the active object's base colour.
+  Future<void> openImage(BuildContext context) async {
+    final file = await openFile(
+      acceptedTypeGroups: const [
+        XTypeGroup(label: 'Pictures', extensions: ['png', 'jpg', 'jpeg']),
+      ],
+    );
+    if (file == null) return;
+    if (!context.mounted) return;
+    showMessage(context, studio.setActiveImage(file.path));
+  }
+
+/// Properties > Material > a map's Open button: asks for a PNG or JPG picture and
+  /// puts it on that map of the active object.
+  Future<void> openMap(BuildContext context, String kind) async {
+    final file = await openFile(
+      acceptedTypeGroups: const [
+        XTypeGroup(label: 'Pictures', extensions: ['png', 'jpg', 'jpeg']),
+      ],
+    );
+    if (file == null) return;
+    if (!context.mounted) return;
+    showMessage(context, studio.setActiveMap(kind, file.path));
+  }
+
+  /// Properties > Material > a map's Remove button.
+  void removeMap(BuildContext context, String kind) =>
+      showMessage(context, studio.clearActiveMap(kind));
+
+  /// Properties > Material > Remove: takes the image off the active object.
+  void removeImage(BuildContext context) =>
+      showMessage(context, studio.clearActiveImage());
+
   /// Asks for a glTF or GLB file and imports it as a new object.
   Future<void> importModel(BuildContext context) async {
     final file = await openFile(

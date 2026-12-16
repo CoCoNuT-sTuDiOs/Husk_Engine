@@ -22,7 +22,10 @@
 //!   frame at the scene's frame rate, as linear keys. Husk's easing is its own
 //!   curve, which glTF cannot hold, and baked keys play the same everywhere.
 //!
-//! Not exported yet: textures (Husk has none), animation of colour, roughness,
+//! - the picture on a base colour, embedded as a PNG, with its tiling and offset
+//!   in KHR_texture_transform (a picture several objects wear is written once).
+//!
+//! Not exported yet: the other maps, animation of colour, roughness,
 //! metalness, lens and light, and the animation of the placement of a mesh that
 //! is skinned to a rig (glTF ignores the node transform of a skinned mesh).
 
@@ -659,6 +662,10 @@ pub fn scene_to_glb(scene: &Scene) -> Result<GlbExport, String> {
     let mut meshes: Vec<Json> = Vec::new();
     let mut skins: Vec<Json> = Vec::new();
     let mut materials: Vec<Json> = Vec::new();
+    let mut images_json: Vec<Json> = Vec::new();
+    let mut textures_json: Vec<Json> = Vec::new();
+    let mut texture_of_image: HashMap<u64, usize> = HashMap::new();
+    let mut uses_texture_transform = false;
     let mut cameras: Vec<Json> = Vec::new();
     let mut lights: Vec<Json> = Vec::new();
     let mut geometry: HashMap<usize, Geometry> = HashMap::new();
@@ -809,6 +816,45 @@ pub fn scene_to_glb(scene: &Scene) -> Result<GlbExport, String> {
                     },
                     "doubleSided": true,
                 }));
+                // The picture on the base colour, when the mesh has texture coordinates to
+                // show it with and the scene holds the picture. A picture that several
+                // objects wear is written once.
+                if let (Some(image_id), true) = (material.image, geo.uvs.is_some()) {
+                    if let Some(image) = scene.image(image_id) {
+                        let texture_index = match texture_of_image.get(&image_id) {
+                            Some(found) => *found,
+                            None => {
+                                let png = image
+                                    .png_bytes()
+                                    .map_err(|reason| format!("'{}': {reason}", object.name))?;
+                                let view = buffers.view(&png, None);
+                                images_json.push(json!({
+                                    "name": image.name,
+                                    "mimeType": "image/png",
+                                    "bufferView": view,
+                                }));
+                                textures_json.push(json!({
+                                    "sampler": 0,
+                                    "source": images_json.len() - 1,
+                                }));
+                                texture_of_image.insert(image_id, textures_json.len() - 1);
+                                textures_json.len() - 1
+                            }
+                        };
+                        let mut info = json!({ "index": texture_index, "texCoord": 0 });
+                        if material.tiling != [1.0, 1.0] || material.offset != [0.0, 0.0] {
+                            info["extensions"] = json!({
+                                "KHR_texture_transform": {
+                                    "offset": material.offset,
+                                    "scale": material.tiling,
+                                }
+                            });
+                            uses_texture_transform = true;
+                        }
+                        let last = materials.len() - 1;
+                        materials[last]["pbrMetallicRoughness"]["baseColorTexture"] = info;
+                    }
+                }
                 meshes.push(json!({
                     "name": object.name,
                     "primitives": [{
@@ -1012,6 +1058,23 @@ pub fn scene_to_glb(scene: &Scene) -> Result<GlbExport, String> {
     if !lights.is_empty() {
         root["extensionsUsed"] = json!(["KHR_lights_punctual"]);
         root["extensions"] = json!({ "KHR_lights_punctual": { "lights": lights } });
+    }
+    if !images_json.is_empty() {
+        root["images"] = json!(images_json);
+        root["textures"] = json!(textures_json);
+        // Repeat past the edges and blend between the smaller copies, as Husk draws.
+        root["samplers"] = json!([{
+            "magFilter": 9729,
+            "minFilter": 9987,
+            "wrapS": 10497,
+            "wrapT": 10497,
+        }]);
+    }
+    if uses_texture_transform {
+        match root.get_mut("extensionsUsed").and_then(|list| list.as_array_mut()) {
+            Some(list) => list.push(json!("KHR_texture_transform")),
+            None => root["extensionsUsed"] = json!(["KHR_texture_transform"]),
+        }
     }
     if !buffers.bin.is_empty() {
         while buffers.bin.len() % 4 != 0 {
@@ -1505,6 +1568,132 @@ mod tests {
         assert_eq!(document.animations().count(), 1);
         assert_eq!(document.meshes().count(), 1);
         assert!(!buffers.is_empty());
+    }
+
+    #[test]
+    fn a_picture_on_the_base_colour_is_embedded_once_with_its_tiling_and_reads_back() {
+        let scene = textured_scene();
+        let exported = scene_to_glb(&scene).expect("the scene exports");
+        let (json, bin) = parse(&exported.bytes);
+        // Two objects wear one picture: it is written once.
+        assert_eq!(json["images"].as_array().unwrap().len(), 1);
+        assert_eq!(json["textures"].as_array().unwrap().len(), 1);
+        assert_eq!(json["samplers"][0]["wrapS"], 10497);
+        assert_eq!(json["materials"].as_array().unwrap().len(), 2);
+        for material in json["materials"].as_array().unwrap() {
+            let info = &material["pbrMetallicRoughness"]["baseColorTexture"];
+            assert_eq!(info["index"], 0);
+            assert_eq!(info["texCoord"], 0);
+            let transform = &info["extensions"]["KHR_texture_transform"];
+            assert_eq!(transform["scale"], json!([2.0, 3.0]));
+            assert_eq!(transform["offset"], json!([0.25, 0.5]));
+        }
+        assert!(json["extensionsUsed"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|name| *name == "KHR_texture_transform"));
+
+        // The bytes of the picture are a PNG that reads back to the same pixels.
+        let view = &json["bufferViews"][json["images"][0]["bufferView"].as_u64().unwrap() as usize];
+        let start = view["byteOffset"].as_u64().unwrap() as usize;
+        let length = view["byteLength"].as_u64().unwrap() as usize;
+        let (back, _) =
+            crate::scene::texture::decode_image(&bin[start..start + length], "x").unwrap();
+        assert_eq!(back.pixels, scene.images[0].1.pixels);
+
+        // A standard glTF reader accepts the file and finds the texture.
+        let (document, _, images) =
+            gltf::import_slice(&exported.bytes).expect("the glTF crate reads the file");
+        assert_eq!(images.len(), 1);
+        assert_eq!((images[0].width, images[0].height), (2, 2));
+        let info = document
+            .materials()
+            .next()
+            .unwrap()
+            .pbr_metallic_roughness()
+            .base_color_texture()
+            .expect("a base colour texture");
+        assert_eq!(info.tex_coord(), 0);
+        assert_eq!(info.texture().source().index(), 0);
+    }
+
+    #[test]
+    fn a_picture_that_cannot_be_shown_is_left_out_without_an_error() {
+        let mut scene = textured_scene();
+        // The first mesh has no texture coordinates, and the second object wears a
+        // picture the scene does not hold.
+        let mut bare = MeshData::default();
+        bare.positions = vec![[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]];
+        bare.normals = vec![[0.0, 0.0, 1.0]; 3];
+        bare.indices = vec![0, 1, 2];
+        scene.objects[0].mesh = Some(std::sync::Arc::new(bare));
+        scene.objects[1].material.image = Some(99);
+        let exported = scene_to_glb(&scene).expect("the scene still exports");
+        let (json, _) = parse(&exported.bytes);
+        assert!(json.get("images").is_none());
+        assert!(json.get("textures").is_none());
+        assert!(json.get("extensionsUsed").is_none());
+        for material in json["materials"].as_array().unwrap() {
+            assert!(material["pbrMetallicRoughness"]["baseColorTexture"].is_null());
+        }
+    }
+
+    #[test]
+    fn a_picture_with_no_tiling_or_offset_asks_for_no_extension() {
+        let mut scene = textured_scene();
+        for object in scene.objects.iter_mut() {
+            object.material.tiling = [1.0, 1.0];
+            object.material.offset = [0.0, 0.0];
+        }
+        let exported = scene_to_glb(&scene).expect("the scene exports");
+        let (json, _) = parse(&exported.bytes);
+        assert_eq!(json["images"].as_array().unwrap().len(), 1);
+        for material in json["materials"].as_array().unwrap() {
+            let info = &material["pbrMetallicRoughness"]["baseColorTexture"];
+            assert_eq!(info["index"], 0);
+            assert!(info["extensions"].is_null());
+        }
+        assert!(json.get("extensionsUsed").is_none());
+    }
+
+    /// Two objects that share one triangle with texture coordinates and one
+    /// 2 x 2 picture (scene picture 5), tiled 2 by 3 and slid by 0.25 and 0.5.
+    fn textured_scene() -> Scene {
+        let mut mesh = MeshData::default();
+        mesh.positions = vec![[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]];
+        mesh.normals = vec![[0.0, 0.0, 1.0]; 3];
+        mesh.uvs = vec![[0.0, 0.0], [1.0, 0.0], [0.0, 1.0]];
+        mesh.indices = vec![0, 1, 2];
+        let mesh = std::sync::Arc::new(mesh);
+        let image = std::sync::Arc::new(
+            crate::scene::texture::ImageData::from_rgba(
+                "tex",
+                2,
+                2,
+                vec![
+                    255, 0, 0, 255, 0, 255, 0, 255, 0, 0, 255, 255, 255, 255, 0, 255,
+                ],
+            )
+            .unwrap(),
+        );
+        let mut scene = Scene::default();
+        scene.images.push((5, image));
+        scene.next_image_id = 5;
+        for name in ["A", "B"] {
+            scene.push_object(Object {
+                name: name.to_string(),
+                mesh: Some(mesh.clone()),
+                material: crate::scene::material::Material {
+                    image: Some(5),
+                    tiling: [2.0, 3.0],
+                    offset: [0.25, 0.5],
+                    ..crate::scene::material::Material::default()
+                },
+                ..Object::default()
+            });
+        }
+        scene
     }
 
     #[test]

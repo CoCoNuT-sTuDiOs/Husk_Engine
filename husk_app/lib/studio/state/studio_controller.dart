@@ -748,6 +748,66 @@ String? placeBoneAt(double x, double y) {
     return applied;
   }
 
+/// The image on the active object's base colour and how it is mapped. The
+  /// Rust core owns it; this only reads it.
+  rust.ObjectTexture get activeTexture => rust.activeObjectTexture();
+
+  /// Puts the picture at [path] on the active object. Returns a message.
+  String setActiveImage(String path) {
+    final (applied, message) = rust.setActiveObjectImage(path: path);
+    if (applied) notifyListeners();
+    return message;
+  }
+
+  /// Takes the image off the active object. Returns a message.
+  String clearActiveImage() {
+    final (applied, message) = rust.clearActiveObjectImage();
+    if (applied) notifyListeners();
+    return message;
+  }
+
+  /// Sets how the active object's image repeats and is slid.
+  bool setTextureMapping(
+    (double, double) tiling,
+    (double, double) offset,
+  ) {
+    final applied = rust.setActiveObjectTextureMapping(
+      tiling: tiling,
+      offset: offset,
+    );
+    if (applied) notifyListeners();
+    return applied;
+  }
+
+  /// The active object's extra maps (normal, roughness, metalness, occlusion and
+  /// emission). The Rust core owns them; this only reads them.
+  rust.ObjectMaps get activeMaps => rust.activeObjectMaps();
+
+  /// Puts the picture at [path] on one of the active object's maps. [kind] is
+  /// 'normal', 'roughness', 'metalness', 'occlusion' or 'emissive'. Returns a message.
+  String setActiveMap(String kind, String path) {
+    final (applied, message) = rust.setActiveObjectMap(kind: kind, path: path);
+    if (applied) notifyListeners();
+    return message;
+  }
+
+  /// Takes the picture off one of the active object's maps. Returns a message.
+  String clearActiveMap(String kind) {
+    final (applied, message) = rust.clearActiveObjectMap(kind: kind);
+    if (applied) notifyListeners();
+    return message;
+  }
+
+  /// Sets how strong the normal map is and how much the surface glows.
+  bool setMapValues(double normalStrength, double emissionStrength) {
+    final applied = rust.setActiveObjectMapValues(
+      normalStrength: normalStrength,
+      emissionStrength: emissionStrength,
+    );
+    if (applied) notifyListeners();
+    return applied;
+  }
+
   /// The active object's own X, Y and Z axes as directions in the scene.
   List<(double, double, double)> get activeLocalAxes {
     final (x, y, z) = rust.activeObjectAxes();

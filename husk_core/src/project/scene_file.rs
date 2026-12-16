@@ -18,7 +18,7 @@ use crate::rig::geodesic::STATIC_INFLUENCE_INDEX;
 use crate::rig::skinning::VertexWeights;
 use crate::rig::{Bone, Skeleton};
 use crate::scene::{
-    Object, ObjectKind, Parenting, Scene, camera, light, material, output, transform, world,
+    Object, ObjectKind, Parenting, Scene, camera, light, material, output, texture, transform, world,
 };
 
 const MAGIC: &[u8; 4] = b"HUSK";
@@ -62,6 +62,14 @@ struct MaterialData {
     base_color: [f32; 3],
     roughness: f32,
     metalness: f32,
+    /// The picture on the base colour (an id in the project's list of pictures).
+    /// Missing in a file saved before pictures existed: none.
+    #[serde(default)]
+    image: Option<u64>,
+    #[serde(default = "default_tiling")]
+    tiling: [f32; 2],
+    #[serde(default)]
+    offset: [f32; 2],
 }
 
 #[derive(Serialize, Deserialize)]
@@ -183,9 +191,25 @@ struct OutputData {
 }
 
 #[derive(Serialize, Deserialize)]
+/// Where one of the project's pictures sits in the heavy data: the bytes of its PNG.
+struct ImageRef {
+    id: u64,
+    name: String,
+    width: u32,
+    height: u32,
+    offset: u64,
+    length: u64,
+}
+
+#[derive(Serialize, Deserialize)]
 struct SceneData {
     active_object: usize,
     next_id: u64,
+    /// The pictures objects wear. Missing in a file saved before they existed.
+    #[serde(default)]
+    images: Vec<ImageRef>,
+    #[serde(default)]
+    next_image_id: u64,
     objects: Vec<ObjectData>,
     /// Missing in a file means the defaults, so settings can be added later.
     #[serde(default)]
@@ -425,6 +449,9 @@ fn object_data(
             base_color: object.material.base_color,
             roughness: object.material.roughness,
             metalness: object.material.metalness,
+            image: object.material.image,
+            tiling: object.material.tiling,
+            offset: object.material.offset,
         },
          locked: object.locked,
          preserve_volume: object.preserve_volume,
@@ -502,9 +529,26 @@ pub fn write_scene(path: &str, scene: &Scene) -> Result<String, String> {
     for object in &scene.objects {
         objects.push(object_data(object, &mut blob, &mut meshes)?);
     }
+    // The pictures go last in the heavy data, so files without any keep their layout.
+    let mut image_refs: Vec<ImageRef> = Vec::with_capacity(scene.images.len());
+    for (id, image) in &scene.images {
+        let png = image.png_bytes()?;
+        let offset = blob.len() as u64;
+        blob.extend_from_slice(&png);
+        image_refs.push(ImageRef {
+            id: *id,
+            name: image.name.clone(),
+            width: image.width,
+            height: image.height,
+            offset,
+            length: png.len() as u64,
+        });
+    }
     let data = SceneData {
         active_object: scene.active_object,
         next_id: scene.next_id,
+        images: image_refs,
+        next_image_id: scene.next_image_id,
         objects,
         world: Some(WorldData {
             background: scene.world.background,
@@ -543,8 +587,12 @@ pub fn write_scene(path: &str, scene: &Scene) -> Result<String, String> {
     Ok(format!("Saved {} objects to {path}", scene.objects.len()))
 }
 
+fn default_tiling() -> [f32; 2] {
+    [1.0, 1.0]
+}
+
 fn default_shadows() -> bool {
-    world::World::default().shadows
+ world::World::default().shadows
 }
 
 fn default_shadow_darkness() -> f32 {
@@ -718,8 +766,13 @@ fn object_from_data(
     }
     let surface = material::Material {
         base_color: look.base_color,
+        image: look.image,
+        tiling: look.tiling,
+        offset: look.offset,
         roughness: look.roughness,
         metalness: look.metalness,
+        ..material::Material::default()
+
     }
     .clamped();
 
@@ -1033,6 +1086,56 @@ fn scene_from_data(data: SceneData, blob: &[u8]) -> Result<Scene, String> {
         }
     }
 
+    // The pictures: each size is checked before it is decoded, the total against
+    // the memory budget, and every picture an object wears must be there.
+    let mut images: Vec<(u64, Arc<texture::ImageData>)> = Vec::with_capacity(data.images.len());
+    let mut picture_bytes = 0usize;
+    for reference in &data.images {
+        if images.iter().any(|(id, _)| *id == reference.id) {
+            return Err("Two pictures in the project share one id".to_string());
+        }
+        texture::check_source_size(reference.width, reference.height)?;
+        if reference.width > texture::MAX_SIDE || reference.height > texture::MAX_SIDE {
+            return Err(format!(
+                "The picture '{}' in the project is bigger than Husk keeps",
+                reference.name
+            ));
+        }
+        picture_bytes = picture_bytes
+            .saturating_add(reference.width as usize * reference.height as usize * 4);
+        if picture_bytes > texture::MAX_TOTAL_BYTES {
+            return Err(format!(
+                "The pictures in this project need more memory than Husk allows ({} MB)",
+                texture::MAX_TOTAL_BYTES / 1_048_576
+            ));
+        }
+        let bytes = blob_range(blob, reference.offset, reference.length)?;
+        let (image, _) = texture::decode_image(bytes, &reference.name).map_err(|reason| {
+            format!(
+                "The picture '{}' in the project cannot be read: {reason}",
+                reference.name
+            )
+        })?;
+        if (image.width, image.height) != (reference.width, reference.height) {
+            return Err(format!(
+                "The picture '{}' in the project is not the size the project says",
+                reference.name
+            ));
+        }
+        images.push((reference.id, Arc::new(image)));
+    }
+    for (index, object) in objects.iter().enumerate() {
+        if let Some(id) = object.material.image {
+            if !images.iter().any(|(known, _)| *known == id) {
+                return Err(format!(
+                    "Object {index} ('{}') wears a picture that is not in the project",
+                    object.name
+                ));
+            }
+        }
+    }
+    let highest_image = images.iter().map(|(id, _)| *id).max().unwrap_or(0);
+
     let output = match &data.output {
     Some(saved) => output::Output {
             width: saved.width,
@@ -1074,6 +1177,8 @@ fn scene_from_data(data: SceneData, blob: &[u8]) -> Result<Scene, String> {
         output,
         world,
         next_id: data.next_id.max(highest),
+        images,
+        next_image_id: data.next_image_id.max(highest_image),
         ..Scene::default()
     })
 }
@@ -1347,6 +1452,103 @@ mod tests {
         write_scene(&path, &scene).unwrap();
         assert!(read_scene(&path).is_err());
 
+        std::fs::remove_file(&path).ok();
+    }
+
+    #[test]
+    fn a_picture_its_mapping_and_who_wears_it_are_saved_and_open_the_same() {
+        let path = temp_path("pictures");
+        let mut scene = sample_scene();
+        scene.images.push((7, picture("suit")));
+        scene.next_image_id = 7;
+        // Two objects wear the one picture.
+        for index in [1usize, 2] {
+            scene.objects[index].material.image = Some(7);
+            scene.objects[index].material.tiling = [2.0, 3.0];
+            scene.objects[index].material.offset = [0.25, -0.5];
+        }
+        write_scene(&path, &scene).unwrap();
+        let loaded = read_scene(&path).unwrap();
+        std::fs::remove_file(&path).ok();
+
+        // The picture is held once, with the same pixels, name and id.
+        assert_eq!(loaded.images.len(), 1);
+        let (id, image) = &loaded.images[0];
+        assert_eq!(*id, 7);
+        assert_eq!(image.name, "suit");
+        assert_eq!((image.width, image.height), (8, 8));
+        assert_eq!(image.pixels, scene.images[0].1.pixels);
+        for index in [1usize, 2] {
+            let look = &loaded.objects[index].material;
+            assert_eq!(look.image, Some(7));
+            assert_eq!(look.tiling, [2.0, 3.0]);
+            assert_eq!(look.offset, [0.25, -0.5]);
+        }
+        assert_eq!(loaded.objects[3].material.image, None);
+        assert_eq!(loaded.objects[3].material.tiling, [1.0, 1.0]);
+        // New pictures never take an id that is in use.
+        assert!(loaded.next_image_id >= 7);
+    }
+
+    fn picture(name: &str) -> Arc<texture::ImageData> {
+        let mut pixels = Vec::new();
+        for y in 0..8u8 {
+            for x in 0..8u8 {
+                pixels.extend_from_slice(&[x * 30, y * 30, (x ^ y) * 20, 255 - x * 5]);
+            }
+        }
+        Arc::new(texture::ImageData::from_rgba(name, 8, 8, pixels).unwrap())
+    }
+
+    #[test]
+    fn a_project_saved_before_pictures_existed_opens_without_any() {
+        let old: MaterialData = serde_json::from_str(
+            r#"{"base_color":[1.0,0.5,0.25],"roughness":0.4,"metalness":0.2}"#,
+        )
+        .unwrap();
+        assert_eq!(old.image, None);
+        assert_eq!(old.tiling, [1.0, 1.0]);
+        assert_eq!(old.offset, [0.0, 0.0]);
+        let scene: SceneData =
+            serde_json::from_str(r#"{"active_object":0,"next_id":1,"objects":[]}"#).unwrap();
+        assert!(scene.images.is_empty());
+        assert_eq!(scene.next_image_id, 0);
+
+        let path = temp_path("no_pictures");
+        write_scene(&path, &sample_scene()).unwrap();
+        let loaded = read_scene(&path).unwrap();
+        std::fs::remove_file(&path).ok();
+        assert!(loaded.images.is_empty());
+    }
+
+    #[test]
+    fn damaged_pictures_are_refused_with_a_message_and_never_crash() {
+        let path = temp_path("bad_pictures");
+        let mut scene = sample_scene();
+        scene.images.push((7, picture("suit")));
+        scene.objects[1].material.image = Some(7);
+        write_scene(&path, &scene).unwrap();
+        let good = std::fs::read(&path).unwrap();
+
+        // A file cut short.
+        std::fs::write(&path, &good[..good.len() - 30]).unwrap();
+        assert!(read_scene(&path).is_err());
+
+        // A picture whose end is damaged: the message names the picture.
+        let mut broken = good.clone();
+        let length = broken.len();
+        for byte in &mut broken[length - 40..] {
+            *byte = 0xFF;
+        }
+        std::fs::write(&path, &broken).unwrap();
+        let reason = read_scene(&path).err().expect("a damaged picture is refused");
+        assert!(reason.contains("suit"), "{reason}");
+
+        // An object wearing a picture the project does not hold.
+        let mut orphan = sample_scene();
+        orphan.objects[1].material.image = Some(99);
+        write_scene(&path, &orphan).unwrap();
+        assert!(read_scene(&path).is_err());
         std::fs::remove_file(&path).ok();
     }
 
