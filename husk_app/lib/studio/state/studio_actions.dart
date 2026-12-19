@@ -214,7 +214,17 @@ Future<void> load(BuildContext context) async {
     showMessage(context, studio.setActiveImage(file.path));
   }
 
-/// Properties > Material > a map's Open button: asks for a PNG or JPG picture and
+
+/// Properties > Material > Load PBR folder: asks for a folder of material pictures
+  /// and puts the whole set on the active object.
+  Future<void> openPbrFolder(BuildContext context) async {
+    final folder = await getDirectoryPath();
+    if (folder == null) return;
+    if (!context.mounted) return;
+    showMessage(context, studio.setActivePbrFolder(folder));
+  }
+
+  /// Properties > Material > a map's Open button: asks for a PNG or JPG picture and
   /// puts it on that map of the active object.
   Future<void> openMap(BuildContext context, String kind) async {
     final file = await openFile(

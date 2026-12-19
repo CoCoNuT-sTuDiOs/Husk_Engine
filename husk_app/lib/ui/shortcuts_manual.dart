@@ -185,11 +185,11 @@ const List<ShortcutSection> shortcutSections = [
     ),
     ShortcutEntry(
       'Drag an arrow (Move object tool)',
-      'Move the object along that axis',
+      'Move the object along that axis. A guide shows the gap in cm to the nearest thing on each side and to the ground, goes green with an equals sign when the gap matches another gap in the scene, and the move snaps to touching, to a matching gap, or to lining up with another object when it is within 10 pixels. Hold Shift to move freely',
     ),
     ShortcutEntry(
       'Drag a ring (Rotate object tool)',
-      'Turn the object about that axis',
+      'Turn the object about that axis. A guide shows the angle, with marks every 15 degrees (longer at 45 and 90), and the turn snaps to a mark when it is within 2 degrees. Hold Shift to turn freely',
     ),
     ShortcutEntry(
       'Drag a handle (Scale object tool)',

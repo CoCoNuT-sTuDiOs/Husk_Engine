@@ -3629,6 +3629,8 @@ pub fn set_object_bone_matrices(&self, index: usize, matrices: &[glam::Mat4]) {
                 let c = material.base_color;
                 object.base_color = [c[0], c[1], c[2], 1.0];
                 object.material = material.shader_values();
+                object.texture_params = material.texture_values();
+                object.emission_params = material.emission_values();
                 true
             }
             None => false,

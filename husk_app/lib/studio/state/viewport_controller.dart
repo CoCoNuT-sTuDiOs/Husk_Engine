@@ -317,6 +317,30 @@ class ViewportController {
         y: y,
       );
 
+
+/// The measuring guide for moving the active object along axis [axis] (0 = X,
+  /// 1 = Y, 2 = Z) to [position]: the lines to draw and how far to shift the move
+  /// to land on a mark (see `move_guides` in the engine). With [snap] off the shift
+  /// is 0.
+  rust.MoveGuides moveGuides(
+    int axis,
+    (double, double, double) position,
+    double thresholdPixels, {
+    required bool snap,
+  }) =>
+      rust.moveGuides(
+        axis: axis,
+        position: position,
+        thresholdPixels: thresholdPixels,
+        snap: snap,
+      );
+
+/// Call when a drag along a move arrow begins: the engine works out the boxes the
+  /// measuring guide needs once, and [endMoveGuides] lets them go.
+  void beginMoveGuides() => rust.beginMoveGuides();
+
+  void endMoveGuides() => rust.endMoveGuides();
+
   /// The smallest signed turn (radians) that takes angle [from] to [to].
   double angleDifference(double from, double to) =>
       rust.angleDifference(from: from, to: to);

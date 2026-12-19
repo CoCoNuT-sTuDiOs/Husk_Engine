@@ -1794,6 +1794,178 @@ pub fn set_active_object_map_values(normal_strength: f32, emission_strength: f32
     true
 }
 
+/// One line of the measuring guide, in the scene. `kind` is "gap" (the free space
+/// between two things), "equal" (a gap as wide as another gap in the scene) or
+/// "align" (two things lined up).
+pub struct GuideLine {
+    pub from: (f32, f32, f32),
+    pub to: (f32, f32, f32),
+    pub kind: String,
+}
+
+/// What the measuring guide says about moving the active object along one axis:
+/// how far to move it on top of where the cursor put it, and the lines to draw.
+pub struct MoveGuides {
+    pub shift: f32,
+    pub lines: Vec<GuideLine>,
+}
+
+/// The boxes of a measuring-guide drag, worked out once when the drag begins (see
+/// `begin_move_guides`): the active object's box, where it is, and the boxes round
+/// the other meshes.
+static GUIDE_CACHE: crate::scene::RecoveringMutex<
+    Option<(
+        crate::scene::guides::Aabb,
+        glam::Vec3,
+        Vec<crate::scene::guides::Aabb>,
+    )>,
+> = crate::scene::RecoveringMutex::new(None);
+
+/// Call when a drag of the active object along an arrow begins: the boxes the
+/// measuring guide needs are worked out now, and not again on every move.
+#[flutter_rust_bridge::frb(sync)]
+pub fn begin_move_guides() {
+    let taken = crate::scene::with_scene(|scene| scene.guide_boxes()).flatten();
+    *GUIDE_CACHE.lock().unwrap() = taken;
+}
+
+/// Call when the drag ends: the boxes are let go.
+#[flutter_rust_bridge::frb(sync)]
+pub fn end_move_guides() {
+    *GUIDE_CACHE.lock().unwrap() = None;
+}
+
+/// The measuring guide for the active object being moved along `axis` (0 = X,
+/// 1 = Y, 2 = Z) to the scene position `position`: the gaps to the nearest things on
+/// either side and to the ground (in scene units), and a `shift` that puts it
+/// exactly touching, as far from the nearest thing as another gap in the scene, or
+/// lined up, when one of those is within `threshold_pixels` of the screen. With
+/// `snap` off the shift is 0.
+#[flutter_rust_bridge::frb(sync)]
+pub fn move_guides(
+    axis: u32,
+    position: (f32, f32, f32),
+    threshold_pixels: f32,
+    snap: bool,
+) -> MoveGuides {
+    let none = MoveGuides {
+        shift: 0.0,
+        lines: Vec::new(),
+    };
+    let proposed = glam::Vec3::new(position.0, position.1, position.2);
+    if axis > 2 || !proposed.is_finite() || !threshold_pixels.is_finite() {
+        return none;
+    }
+    let Some((active, current, others)) =
+    GUIDE_CACHE
+            .lock()
+            .unwrap()
+            .clone()
+            .or_else(|| crate::scene::with_scene(|scene| scene.guide_boxes()).flatten())
+    else {
+        return none;
+    };
+    let moved = active.translated(proposed - current);
+    let pixels_per_unit = crate::platform::ffi::with_active_renderer(|renderer| {
+        renderer.pixels_per_unit_at(moved.centre())
+    })
+    .flatten()
+    .filter(|pixels| *pixels > 1e-6);
+    let threshold = match (snap, pixels_per_unit) {
+        (true, Some(pixels)) => threshold_pixels.max(0.0) / pixels,
+        _ => 0.0,
+    };
+    let found = crate::scene::guides::move_guides(moved, &others, axis as usize, threshold);
+    let lines = found
+        .lines
+        .iter()
+        .map(|line| GuideLine {
+            from: (line.from.x, line.from.y, line.from.z),
+            to: (line.to.x, line.to.y, line.to.z),
+            kind: String::from(match line.kind {
+                crate::scene::guides::GuideKind::Gap => "gap",
+                crate::scene::guides::GuideKind::Equal => "equal",
+                crate::scene::guides::GuideKind::Align => "align",
+            }),
+        })
+        .collect();
+    MoveGuides {
+        shift: found.shift,
+        lines,
+    }
+}
+
+/// Puts a whole set of material pictures from a folder on the active object, as
+/// one undo step. The files are matched by name (`_color`, `_albedo`, `_normal`,
+/// `_roughness`, `_metalness`, `_ao`, `_emissive`, packed `_orm`, and so on); the
+/// object's extra maps are replaced by the set, and its colour picture stays when
+/// the folder has none. Nothing changes, and the reason is given, when one picture
+/// cannot be read or the set does not fit in memory. Returns (true, summary) or
+/// (false, reason).
+#[flutter_rust_bridge::frb(sync)]
+pub fn set_active_object_pbr_folder(path: String) -> (bool, String) {
+    let entries = match std::fs::read_dir(&path) {
+        Ok(entries) => entries,
+        Err(e) => return (false, format!("Could not read the folder {path}: {e}")),
+    };
+    let mut names: Vec<String> = Vec::new();
+    for entry in entries.flatten().take(2000) {
+        if entry.file_type().map_or(false, |kind| kind.is_file()) {
+            if let Some(name) = entry.file_name().to_str() {
+                names.push(name.to_string());
+            }
+        }
+    }
+    let choice = crate::scene::texture::choose_pbr_files(&names);
+    if choice.targets.is_empty() {
+        return (
+            false,
+            String::from(
+                "No pictures with names Husk knows (colour, albedo, normal, roughness, metalness, ao, emissive) were found in that folder",
+            ),
+        );
+    }
+    let mut pictures: Vec<std::sync::Arc<crate::scene::texture::ImageData>> = Vec::new();
+    let mut loaded: Vec<usize> = Vec::new();
+    let mut notes = choice.notes.clone();
+    let mut colour: Option<usize> = None;
+    let mut maps: Vec<(crate::scene::material::MapKind, usize)> = Vec::new();
+    let mut used: Vec<&str> = Vec::new();
+    for (target, file) in &choice.targets {
+        let at = match loaded.iter().position(|known| known == file) {
+            Some(at) => at,
+            None => {
+                let full = std::path::Path::new(&path).join(&names[*file]);
+                let (image, note) =
+                    match crate::scene::texture::read_image_file(&full.to_string_lossy()) {
+                        Ok(read) => read,
+                        Err(reason) => return (false, format!("{}: {reason}", names[*file])),
+                    };
+                notes.extend(note);
+                pictures.push(std::sync::Arc::new(image));
+                loaded.push(*file);
+                pictures.len() - 1
+            }
+        };
+        match target.map_kind() {
+            Some(kind) => maps.push((kind, at)),
+            None => colour = Some(at),
+        }
+        used.push(target.label());
+    }
+    match crate::scene::set_active_object_pictures(pictures, colour, maps) {
+        Ok(_) => {
+            rebuild_renderer_from_scene();
+            let mut message = format!("Loaded {}", used.join(", "));
+            if !notes.is_empty() {
+                message.push_str(&format!(" ({})", notes.join("; ")));
+            }
+            (true, message)
+        }
+        Err(reason) => (false, reason),
+    }
+}
+
 /// Adds a scene camera where the viewport is looking from, pointing the
 /// way the viewport looks. Returns its index. The active object does not
 /// change.
@@ -2074,11 +2246,14 @@ pub fn import_glb(path: String) -> (bool, String) {
     const IMPORT_COLOR: [f32; 4] = [0.80, 0.80, 0.82, 1.0];
 
 let rigged = crate::import::rigged::load_gltf_rig(&path, MAX_TRIANGLES);
+    // The look of the file's one material, when it comes in as a single object.
+    let mut file_material: Option<crate::import::rigged::ImportedMaterial> = None;
     // A rigged file that has pictures, or more than one material, comes in as a rig
     // and one part for each material (see `import_rigged_character`). Any other
     // rigged file is one object with bones of its own, as before.
-    if let Ok(model) = &rigged {
-        if model.parts.len() > 1 || model.images.iter().any(|image| image.is_some()) {
+if let Ok(model) = &rigged {
+        file_material = model.parts.first().map(|part| part.material.clone());
+    if model.parts.len() > 1 || model.images.iter().any(|image| image.is_some()) {
             return import_rigged_character(&path, model);
         }
     }
@@ -2086,6 +2261,7 @@ let rigged = crate::import::rigged::load_gltf_rig(&path, MAX_TRIANGLES);
     // as a group of parts, one for each material (see `import_static_model`).
     if rigged.is_err() {
         if let Ok(model) = crate::import::mesh::load_gltf_parts(&path, MAX_TRIANGLES) {
+            file_material = model.parts.first().map(|part| part.material.clone());
             if model.parts.len() > 1 || model.images.iter().any(|image| image.is_some()) {
                 let why = rigged.as_ref().err().cloned().unwrap_or_default();
                 return import_static_model(&path, &model, &why);
@@ -2128,7 +2304,13 @@ let rigged = crate::import::rigged::load_gltf_rig(&path, MAX_TRIANGLES);
         &name,
         crate::scene::transform::Transform::default(),
         crate::scene::material::Material {
-            base_color: [IMPORT_COLOR[0], IMPORT_COLOR[1], IMPORT_COLOR[2]],
+            base_color: file_material.as_ref().map_or(
+            [IMPORT_COLOR[0], IMPORT_COLOR[1], IMPORT_COLOR[2]],
+            |look| look.base_color,
+        ),
+        roughness: file_material.as_ref().map_or(0.4, |look| look.roughness),
+        metalness: file_material.as_ref().map_or(0.2, |look| look.metalness),
+        emissive: file_material.as_ref().map_or([0.0; 3], |look| look.emissive),
             ..crate::scene::material::Material::default()
         },
         crate::scene::ObjectKind::Mesh,
@@ -2148,6 +2330,11 @@ let rigged = crate::import::rigged::load_gltf_rig(&path, MAX_TRIANGLES);
         renderer.set_active_object(render_index)
     });
     crate::scene::active_object().name = name.clone();
+    // The drawing gets the same look as the scene's object.
+    let look = crate::scene::active_material().1;
+    crate::platform::ffi::with_active_renderer_mut(|renderer| {
+        renderer.set_object_material(render_index, &look)
+    });
 
     if let Some((skeleton, vertex_weights)) = rig {
         crate::platform::ffi::with_active_renderer(|renderer| {
@@ -2199,8 +2386,13 @@ fn import_static_model(
             name: part.material.name.clone(),
             mesh: model.part_geometry(part),
             weights: Vec::new(),
+            maps: part.material.maps,
             material: crate::scene::material::Material {
                 base_color: part.material.base_color,
+                normal_strength: part.material.normal_strength,
+                emissive: part.material.emissive,
+                tiling: part.material.tiling,
+                offset: part.material.offset,
                 roughness: part.material.roughness,
                 metalness: part.material.metalness,
                 ..crate::scene::material::Material::default()
@@ -2257,8 +2449,13 @@ fn import_rigged_character(
                 name: part.material.name.clone(),
                 mesh,
                 weights,
+                maps: part.material.maps,
                 material: crate::scene::material::Material {
                     base_color: part.material.base_color,
+                    normal_strength: part.material.normal_strength,
+                    emissive: part.material.emissive,
+                    tiling: part.material.tiling,
+                    offset: part.material.offset,
                     roughness: part.material.roughness,
                     metalness: part.material.metalness,
                     ..crate::scene::material::Material::default()

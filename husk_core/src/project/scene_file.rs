@@ -70,6 +70,13 @@ struct MaterialData {
     tiling: [f32; 2],
     #[serde(default)]
     offset: [f32; 2],
+    /// The pictures on the extra maps, in the order of `MapKind::ALL`.
+    #[serde(default)]
+    maps: [Option<u64>; 5],
+    #[serde(default = "default_normal_strength")]
+    normal_strength: f32,
+    #[serde(default)]
+    emissive: [f32; 3],
 }
 
 #[derive(Serialize, Deserialize)]
@@ -452,6 +459,9 @@ fn object_data(
             image: object.material.image,
             tiling: object.material.tiling,
             offset: object.material.offset,
+            maps: object.material.maps,
+            normal_strength: object.material.normal_strength,
+            emissive: object.material.emissive,
         },
          locked: object.locked,
          preserve_volume: object.preserve_volume,
@@ -587,8 +597,12 @@ pub fn write_scene(path: &str, scene: &Scene) -> Result<String, String> {
     Ok(format!("Saved {} objects to {path}", scene.objects.len()))
 }
 
+fn default_normal_strength() -> f32 {
+    1.0
+}
+
 fn default_tiling() -> [f32; 2] {
-    [1.0, 1.0]
+[1.0, 1.0]
 }
 
 fn default_shadows() -> bool {
@@ -769,6 +783,9 @@ fn object_from_data(
         image: look.image,
         tiling: look.tiling,
         offset: look.offset,
+        maps: look.maps,
+        normal_strength: look.normal_strength,
+        emissive: look.emissive,
         roughness: look.roughness,
         metalness: look.metalness,
         ..material::Material::default()
@@ -1125,7 +1142,10 @@ fn scene_from_data(data: SceneData, blob: &[u8]) -> Result<Scene, String> {
         images.push((reference.id, Arc::new(image)));
     }
     for (index, object) in objects.iter().enumerate() {
-        if let Some(id) = object.material.image {
+        for id in std::iter::once(object.material.image)
+            .chain(object.material.maps)
+            .flatten()
+        {
             if !images.iter().any(|(known, _)| *known == id) {
                 return Err(format!(
                     "Object {index} ('{}') wears a picture that is not in the project",
@@ -1488,6 +1508,30 @@ mod tests {
         assert_eq!(loaded.objects[3].material.tiling, [1.0, 1.0]);
         // New pictures never take an id that is in use.
         assert!(loaded.next_image_id >= 7);
+    }
+
+    #[test]
+    fn the_extra_maps_and_their_strengths_are_saved_and_open_the_same() {
+        let path = temp_path("maps");
+        let mut scene = sample_scene();
+        scene.images.push((7, picture("bumps")));
+        scene.images.push((8, picture("glow")));
+        scene.next_image_id = 8;
+        let look = &mut scene.objects[1].material;
+        look.maps[material::MapKind::Normal.slot()] = Some(7);
+        look.maps[material::MapKind::Emissive.slot()] = Some(8);
+        look.normal_strength = 1.5;
+        look.emissive = [2.0; 3];
+        write_scene(&path, &scene).unwrap();
+        let loaded = read_scene(&path).unwrap();
+        assert_eq!(loaded.objects[1].material, scene.objects[1].material);
+        assert_eq!(loaded.images.len(), 2);
+
+        // A map that names a picture the project does not hold is refused.
+        scene.objects[1].material.maps[material::MapKind::Occlusion.slot()] = Some(99);
+        write_scene(&path, &scene).unwrap();
+        assert!(read_scene(&path).is_err());
+        std::fs::remove_file(&path).ok();
     }
 
     fn picture(name: &str) -> Arc<texture::ImageData> {

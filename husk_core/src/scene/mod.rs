@@ -8,6 +8,7 @@ pub mod mode;
 pub mod weight_stroke;
 pub mod export;
 pub mod texture;
+pub mod guides;
 use crate::animation::channels::{Channels, Interpolation, Property, Value};
 use crate::rig::Skeleton;
 use crate::rig::skinning::VertexWeights;
@@ -292,6 +293,8 @@ pub struct ImportedPart {
     /// The picture on the base colour: its number in the list of pictures given to
     /// `Scene::import_rigged_character`.
     pub image: Option<usize>,
+    /// The pictures on the extra maps, as numbers in that same list.
+    pub maps: [Option<usize>; 5],
 }
 
 /// One shot: a list of objects, and which one the tools act on.
@@ -777,7 +780,7 @@ pub fn import_rigged_character(
     // The pictures the parts wear, each once, and whether they fit.
     let mut wanted: Vec<usize> = Vec::new();
     for part in &parts {
-        if let Some(index) = part.image {
+        for index in std::iter::once(part.image).chain(part.maps).flatten() {
             if images.get(index).map_or(false, |slot| slot.is_some()) && !wanted.contains(&index)
             {
                 wanted.push(index);
@@ -842,6 +845,9 @@ pub fn import_rigged_character(
             let mut look = part.material;
             let skinned = !part.weights.is_empty();
             look.image = part.image.and_then(|picture| ids.get(picture).copied().flatten());
+            look.maps = part
+                .maps
+                .map(|map| map.and_then(|picture| ids.get(picture).copied().flatten()));
             let child = scene.push_object(Object {
                 name: part.name,
                 kind: ObjectKind::Mesh,
@@ -902,6 +908,59 @@ pub fn import_rigged_character(
         image: std::sync::Arc<texture::ImageData>,
     ) -> Result<u64, String> {
         self.set_object_map_with_budget(index, kind, image, texture::MAX_TOTAL_BYTES)
+    }
+
+    /// Puts a whole set of pictures on the mesh at `index` as ONE undo step: `colour`
+    /// (a number in `pictures`) on the base colour, and each of `maps` on its map.
+    /// The extra maps the object had before go; its colour picture stays when
+    /// `colour` is None. A picture used for several maps is held once. Refused,
+    /// changing nothing, for an unknown, locked or non-mesh object, a set with no
+    /// picture or with a number that points nowhere, or pictures that do not fit
+    /// in `budget` bytes (see `make_room_for_image`).
+    pub fn set_object_pictures_with_budget(
+        &mut self,
+        index: usize,
+        pictures: Vec<std::sync::Arc<texture::ImageData>>,
+        colour: Option<usize>,
+        maps: Vec<(material::MapKind, usize)>,
+        budget: usize,
+    ) -> Result<(), String> {
+        match self.objects.get(index) {
+            None => return Err(String::from("There is no such object")),
+            Some(object) if object.locked => return Err(String::from("The object is locked")),
+            Some(object) if object.kind != ObjectKind::Mesh => {
+                return Err(String::from("Only a mesh can wear an image"));
+            }
+            Some(_) => {}
+        }
+        let points_nowhere = colour
+            .iter()
+            .chain(maps.iter().map(|(_, picture)| picture))
+            .any(|picture| *picture >= pictures.len());
+        if pictures.is_empty() || points_nowhere {
+            return Err(String::from("The set has no usable picture"));
+        }
+        let bytes: usize = pictures.iter().map(|picture| picture.byte_len()).sum();
+        self.make_room_for_image(bytes, budget)?;
+        self.change_with_undo(|scene| {
+            let mut ids: Vec<u64> = Vec::with_capacity(pictures.len());
+            for picture in pictures {
+                scene.next_image_id += 1;
+                ids.push(scene.next_image_id);
+                scene.images.push((scene.next_image_id, picture));
+            }
+            let look = &mut scene.objects[index].material;
+            look.maps = [None; 5];
+            if let Some(picture) = colour {
+                look.image = Some(ids[picture]);
+            }
+            for (kind, picture) in maps {
+                look.maps[kind.slot()] = Some(ids[picture]);
+            }
+            scene.prune_unused_images();
+            true
+        });
+        Ok(())
     }
 
     /// Takes the picture off one of the extra maps of the mesh at `index` as one undo
@@ -1655,6 +1714,38 @@ pub fn set_parent(&mut self, child: usize, parent: Option<usize>) -> bool {
     /// For each object, in list order, whether it is locked.
     pub fn locks(&self) -> Vec<bool> {
         self.objects.iter().map(|object| object.locked).collect()
+    }
+
+    /// What the measuring guides need to know to move the active object: the box
+    /// round it where it is, where it is, and the boxes round the other meshes
+    /// (not the ones that hang below it). None for a locked object or one with no
+    /// shape.
+    pub fn guide_boxes(&self) -> Option<(guides::Aabb, glam::Vec3, Vec<guides::Aabb>)> {
+        let active = self.active_object;
+        if self.objects.get(active)?.locked {
+            return None;
+        }
+        let box_of = |index: usize| -> Option<guides::Aabb> {
+            let object = self.objects.get(index)?;
+            if object.kind != ObjectKind::Mesh {
+                return None;
+            }
+            let mesh = object.mesh.as_ref()?;
+            let world = self.world_matrix(index);
+            guides::Aabb::from_points(
+                mesh.positions
+                    .iter()
+                    .map(|point| world.transform_point3(glam::Vec3::from(*point))),
+            )
+        };
+        let own = box_of(active)?;
+        let here = self.world_transform(active).translation;
+        let others: Vec<guides::Aabb> = (0..self.objects.len())
+            .filter(|&index| index != active && !self.is_below(index, active))
+            .filter_map(box_of)
+            .take(64)
+            .collect();
+        Some((own, here, others))
     }
 
     /// The index of the scene camera: the first camera in the list, which
@@ -2620,6 +2711,25 @@ pub fn set_active_object_map_values(normal_strength: f32, emissive: [f32; 3]) ->
     Some(index)
 }
 
+/// Puts a whole set of pictures on the active object as one undo step (see
+/// `Scene::set_object_pictures_with_budget`), with Husk's own picture memory
+/// budget. Returns the object's index.
+pub fn set_active_object_pictures(
+    pictures: Vec<std::sync::Arc<texture::ImageData>>,
+    colour: Option<usize>,
+    maps: Vec<(material::MapKind, usize)>,
+) -> Result<usize, String> {
+    let mut guard = PROJECT.lock().unwrap();
+    let scene_index = guard.active_scene;
+    let scene = guard
+        .scenes
+        .get_mut(scene_index)
+        .ok_or_else(|| String::from("There is no scene"))?;
+    let index = scene.active_object;
+    scene.set_object_pictures_with_budget(index, pictures, colour, maps, texture::MAX_TOTAL_BYTES)?;
+    Ok(index)
+}
+
 /// Adds a rigged character to the active scene (see
 /// `Scene::import_rigged_character`), with Husk's own picture memory budget.
 /// Returns the rig's index and what the user should be told.
@@ -2966,6 +3076,65 @@ let mut scene = Scene::default();
         assert_eq!(scene.undo_stack.len(), steps);
         assert!(scene.undo());
         assert!(scene.objects[0].material.maps[kind.slot()].is_some());
+    }
+
+    #[test]
+    fn a_set_of_pictures_goes_on_in_one_undo_step_and_replaces_the_maps() {
+        let mut scene = scene_with(2, 0);
+        // An old normal map that the new set does not have.
+        scene
+            .set_object_map_with_budget(
+                1,
+                material::MapKind::Normal,
+                tiny_image("old", 2, 2),
+                1_000_000,
+            )
+            .unwrap();
+        let steps = scene.undo_stack.len();
+        scene
+            .set_object_pictures_with_budget(
+                1,
+                vec![tiny_image("colour", 2, 2), tiny_image("orm", 2, 2)],
+                Some(0),
+                vec![
+                    (material::MapKind::Occlusion, 1),
+                    (material::MapKind::Roughness, 1),
+                    (material::MapKind::Metalness, 1),
+                ],
+                1_000_000,
+            )
+            .unwrap();
+        assert_eq!(scene.undo_stack.len(), steps + 1);
+        let look = scene.objects[1].material;
+        assert!(look.image.is_some());
+        assert_eq!(look.maps[material::MapKind::Normal.slot()], None);
+        let occlusion = look.maps[material::MapKind::Occlusion.slot()];
+        assert!(occlusion.is_some());
+        assert_eq!(occlusion, look.maps[material::MapKind::Roughness.slot()]);
+        assert_eq!(occlusion, look.maps[material::MapKind::Metalness.slot()]);
+        // The picture used three times is held once; the old normal map is gone.
+        assert_eq!(scene.images.len(), 2);
+
+        // One undo brings the old state back.
+        assert!(scene.undo());
+        assert!(scene.objects[1].material.maps[material::MapKind::Normal.slot()].is_some());
+        assert_eq!(scene.objects[1].material.image, None);
+
+        // Refused: over the budget, empty, pointing nowhere, locked.
+        let one = || vec![tiny_image("a", 4, 4)];
+        assert!(scene
+            .set_object_pictures_with_budget(1, one(), Some(0), vec![], 10)
+            .is_err());
+        assert!(scene
+            .set_object_pictures_with_budget(1, vec![], None, vec![], 1_000_000)
+            .is_err());
+        assert!(scene
+            .set_object_pictures_with_budget(1, one(), Some(3), vec![], 1_000_000)
+            .is_err());
+        scene.objects[1].locked = true;
+        assert!(scene
+            .set_object_pictures_with_budget(1, one(), Some(0), vec![], 1_000_000)
+            .is_err());
     }
 
     #[test]
@@ -4575,6 +4744,7 @@ fn box_mesh(
                 ..material::Material::default()
             },
             image: Some(0),
+            maps:[None; 5],
         };
         (skeleton, vec![part("Cloth", 1.0), part("Skin", 0.25)])
     }

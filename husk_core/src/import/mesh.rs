@@ -880,7 +880,9 @@ mod tests {
         assert_eq!(model.parts.len(), 1);
         let part = &model.parts[0];
         assert_eq!(part.material.name, "Wall");
-        assert_eq!(part.material.base_color, [0.5, 0.5, 1.0]);
+        assert!((part.material.base_color[0] - 0.735357).abs() < 1e-4);
+        assert!((part.material.base_color[1] - 0.735357).abs() < 1e-4);
+        assert!((part.material.base_color[2] - 1.0).abs() < 1e-6);
         assert_eq!(part.material.image, Some(0));
         assert_eq!((part.vertex_start, part.vertex_count), (0, 6));
         assert_eq!((part.index_start, part.index_count), (0, 6));

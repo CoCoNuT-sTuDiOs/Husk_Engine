@@ -727,6 +727,13 @@ class _MapControls extends StatelessWidget {
       children: [
         const Text('Material maps', style: HuskText.readout),
         const SizedBox(height: 6),
+        Padding(
+          padding: const EdgeInsets.only(bottom: 8),
+          child: ElevatedButton(
+            onPressed: () => actions.openPbrFolder(context),
+            child: const Text('Load PBR folder...'),
+          ),
+        ),
         for (final (kind, label) in _kinds) mapRow(kind, label),
         strengthRow(
           'Bumps',

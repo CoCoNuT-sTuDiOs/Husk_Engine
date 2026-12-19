@@ -46,6 +46,12 @@ pub struct ImportedMaterial {
     pub tex_coord: u32,
     /// What the file asks for that Husk cannot show yet.
     pub ignored: Vec<&'static str>,
+    /// The pictures on the extra maps, in the order of `MapKind::ALL`.
+    pub maps: [Option<usize>; 5],
+    pub normal_strength: f32,
+    pub emissive: [f32; 3],
+    pub tiling: [f32; 2],
+    pub offset: [f32; 2],
 }
 
 impl ImportedMaterial {
@@ -60,6 +66,11 @@ impl ImportedMaterial {
             image: None,
             tex_coord: 0,
             ignored: Vec::new(),
+            maps: [None; 5],
+            normal_strength: 1.0,
+            emissive: [0.0; 3],
+            tiling: [1.0, 1.0],
+            offset: [0.0, 0.0],
         }
     }
 }
@@ -105,18 +116,60 @@ pub fn imported_material(material: &gltf::Material) -> ImportedMaterial {
     let factor = pbr.base_color_factor();
     let mut ignored: Vec<&'static str> = Vec::new();
     let mut metalness = finite(pbr.metallic_factor(), 0.0);
-    if pbr.metallic_roughness_texture().is_some() {
+    // One set of texture coordinates: the base colour picture's, or set 0.
+    let uv_set = pbr.base_color_texture().map_or(0, |info| info.tex_coord());
+    let mut other_set = false;
+    let mut pick = |found: Option<(u32, usize)>| match found {
+        Some((set, picture)) if set == uv_set => Some(picture),
+        Some(_) => {
+            other_set = true;
+            None
+        }
+        None => None,
+    };
+    let finish = pick(
+        pbr.metallic_roughness_texture()
+            .map(|i| (i.tex_coord(), i.texture().source().index())),
+    );
+    let normal = pick(
+        material
+            .normal_texture()
+            .map(|i| (i.tex_coord(), i.texture().source().index())),
+    );
+    let occlusion = pick(
+        material
+            .occlusion_texture()
+            .map(|i| (i.tex_coord(), i.texture().source().index())),
+    );
+    let glow = pick(
+        material
+            .emissive_texture()
+            .map(|i| (i.tex_coord(), i.texture().source().index())),
+    );
+    if pbr.metallic_roughness_texture().is_some() && finish.is_none() {
         metalness = 0.0;
-        ignored.push("metallic-roughness maps");
     }
-    if material.normal_texture().is_some() {
-        ignored.push("normal maps");
+    if other_set {
+        ignored.push("maps on a second set of texture coordinates");
     }
-    if material.occlusion_texture().is_some() {
-        ignored.push("occlusion maps");
-    }
-    if material.emissive_texture().is_some() {
-        ignored.push("emissive maps");
+    let maps = [normal, finish, finish, occlusion, glow];
+    let normal_strength = material
+        .normal_texture()
+        .map_or(1.0, |i| finite(i.scale(), 1.0))
+        .clamp(0.0, 4.0);
+    let strength = finite(material.emissive_strength().unwrap_or(1.0), 1.0);
+    let emissive = material
+        .emissive_factor()
+        .map(|c| (finite(c, 0.0) * strength).clamp(0.0, 16.0));
+    let transform = pbr
+        .base_color_texture()
+        .or_else(|| pbr.metallic_roughness_texture())
+        .or_else(|| material.emissive_texture())
+        .and_then(|info| info.texture_transform());
+    let tiling = transform.as_ref().map_or([1.0, 1.0], |t| t.scale());
+    let offset = transform.as_ref().map_or([0.0, 0.0], |t| t.offset());
+    if transform.as_ref().map_or(false, |t| t.rotation() != 0.0) {
+        ignored.push("texture rotation");
     }
     if !matches!(material.alpha_mode(), gltf::material::AlphaMode::Opaque) {
         ignored.push("transparency");
@@ -128,14 +181,19 @@ pub fn imported_material(material: &gltf::Material) -> ImportedMaterial {
     ImportedMaterial {
         name: material.name().unwrap_or("Material").to_string(),
         base_color: [
-            finite(factor[0], 1.0).clamp(0.0, 1.0),
-            finite(factor[1], 1.0).clamp(0.0, 1.0),
-            finite(factor[2], 1.0).clamp(0.0, 1.0),
-        ],
+            texture::linear_to_srgb(finite(factor[0], 1.0)),
+            texture::linear_to_srgb(finite(factor[1], 1.0)),
+            texture::linear_to_srgb(finite(factor[2], 1.0)),
+            ],
         roughness: finite(pbr.roughness_factor(), 1.0).clamp(0.0, 1.0),
         metalness: metalness.clamp(0.0, 1.0),
         image,
         tex_coord,
+        maps,
+        normal_strength,
+        emissive,
+        tiling,
+        offset,
         ignored,
     }
 }
@@ -215,9 +273,10 @@ pub(crate) fn collect_images(
                 ignored.push(what);
             }
         }
-        let Some(index) = part.material.image else {
-            continue;
-        };
+                for index in std::iter::once(part.material.image)
+            .chain(part.material.maps)
+            .flatten()
+        {
         if index >= images.len() || images[index].is_some() || failed.contains(&index) {
             continue;
         }
@@ -237,7 +296,8 @@ pub(crate) fn collect_images(
                 notes.push(format!("Picture {index} could not be read from the file"));
             }
         }
-    }
+        }
+            }
     if !ignored.is_empty() {
         notes.push(format!("Not shown yet: {}", ignored.join(", ")));
     }
@@ -743,7 +803,10 @@ mod tests {
             .collect();
         let suit = &materials[0];
         assert_eq!(suit.name, "Suit");
-        assert_eq!(suit.base_color, [0.5, 0.25, 1.0]);
+        // The file holds linear light; Husk's colour is the screen colour.
+        for (got, want) in suit.base_color.iter().zip([0.735357, 0.537099, 1.0]) {
+            assert!((got - want).abs() < 1e-4, "{got} vs {want}");
+        }
         assert!((suit.roughness - 0.6).abs() < 1e-6);
         // It has a metallic-roughness map, which Husk cannot show yet.
         assert_eq!(suit.metalness, 0.0);
@@ -751,7 +814,7 @@ mod tests {
         assert_eq!(suit.tex_coord, 1);
         assert_eq!(
             suit.ignored,
-            vec!["metallic-roughness maps", "normal maps", "transparency"]
+            vec!["maps on a second set of texture coordinates", "transparency"]
         );
         // A material that says nothing has the specification's defaults.
         let plain = &materials[1];

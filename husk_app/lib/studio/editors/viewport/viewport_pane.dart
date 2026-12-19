@@ -13,7 +13,9 @@ import 'package:husk_app/studio/editors/viewport/first_time_hint.dart';
 import 'package:husk_app/studio/editors/viewport/gizmo_overlay.dart';
 import 'package:husk_app/studio/editors/viewport/weight_brush_bar.dart';
 import 'package:husk_app/studio/editors/viewport/maximized_bar.dart';
+import 'package:husk_app/studio/editors/viewport/measure_guide_overlay.dart';
 import 'package:husk_app/studio/editors/viewport/roll_dial_overlay.dart';
+import 'package:husk_app/studio/editors/viewport/rotation_guide_overlay.dart';
 import 'package:husk_app/studio/editors/viewport/skeleton_overlay.dart';
 import 'package:husk_app/studio/editors/viewport/viewport_tool_strip.dart';
 import 'package:husk_app/studio/state/studio_actions.dart';
@@ -79,6 +81,20 @@ int? _gizmoAxis;
   double _ringPreviousAngle = 0;
   double _ringTotal = 0;
 
+  // The guide drawn while a rotation ring is dragged, and what it is worked out
+  // from: the ring's points with the angle of each, the angle the drag began at,
+  // the ring's centre and the panel scale, all taken when the drag began.
+  final ValueNotifier<RotationGuide?> _rotationGuide =
+      ValueNotifier<RotationGuide?>(null);
+   List<(double, Offset)> _ringTable = const [];
+
+  // The measuring guide drawn while an arrow is dragged, and the panel scale taken
+  // when the drag began.
+  final ValueNotifier<List<MeasureLine>> _measureLines =
+      ValueNotifier<List<MeasureLine>>(const []);
+  double _panScale = 1;   
+  double _ringStartAngle = 0;
+  Offset _ringCentre = Offset.zero;
   (double, double, double) _scaleStart = (1, 1, 1);
   List<(double, double, double)> _scaleAxes = const [];
   Offset _scaleOrigin = Offset.zero;
@@ -121,6 +137,8 @@ int? _gizmoAxis;
     _gizmoHighlight.dispose();
     _dialLit.dispose();
     _brushCursor.dispose();
+  _rotationGuide.dispose();
+    _measureLines.dispose();
     super.dispose();
   }
 
@@ -314,6 +332,8 @@ void _handleTap(TapUpDetails details, double scale) {
   }
 
 void _handlePanStart(DragStartDetails details, double scale) {
+  _panScale = scale;
+    if (_studio.tool == StudioTool.moveObject) _viewport.beginMoveGuides();
     if (_studio.grabbing) return;
     _draggedJoint = null;
     _dragMovesCharacter = false;
@@ -455,9 +475,126 @@ void _handlePanStart(DragStartDetails details, double scale) {
     _gizmoAxis = axis;
     _gizmoStart = position;
     _ringStartRotation = _studio.activeTransform.rotationDegrees;
+    _beginRotationGuide(axis, position, scale, angle);
     _ringPreviousAngle = angle;
     _ringTotal = 0;
     _gizmoHighlight.value = axis;
+  }
+
+/// The marks of the rotation guide are 15 degrees apart, and a turn within 2
+  /// degrees of one is pulled onto it.
+  static const double _snapStep = 15 * math.pi / 180;
+  static const double _snapWindow = 2 * math.pi / 180;
+
+  /// The turn the object gets: [total] (radians), pulled onto the nearest mark
+  /// when it is within 2 degrees of one. Holding Shift turns freely.
+  double _snappedTurn(double total) {
+    if (HardwareKeyboard.instance.isShiftPressed) return total;
+    final nearest = (total / _snapStep).roundToDouble() * _snapStep;
+    return (total - nearest).abs() <= _snapWindow ? nearest : total;
+  }
+
+  /// An angle brought between -pi and pi.
+  double _wrapAngle(double value) {
+    var wrapped = value % (2 * math.pi);
+    if (wrapped > math.pi) wrapped -= 2 * math.pi;
+    if (wrapped < -math.pi) wrapped += 2 * math.pi;
+    return wrapped;
+  }
+
+  /// Works out, once when a ring drag begins, which angle each point of the ring
+  /// has, so the marks can be put on the ring wherever it is seen from.
+  void _beginRotationGuide(
+    int axis,
+    (double, double, double) position,
+    double scale,
+    double startAngle,
+  ) {
+    _ringStartAngle = startAngle;
+    final centre = _viewport.screenPoint(position);
+    _ringCentre = centre ?? Offset.zero;
+    final table = <(double, Offset)>[];
+    if (centre != null) {
+      for (final ring in _viewport.gizmoRings(
+        position,
+        kGizmoRingRadius / scale,
+      )) {
+        if (ring.index != axis) continue;
+        for (final point in ring.points) {
+          final angle = _viewport.ringAngle(position, axis, point.dx, point.dy);
+          if (angle != null) table.add((angle, point));
+        }
+      }
+    }
+    _ringTable = table;
+    _rotationGuide.value = null;
+  }
+
+  /// The place on the ring (render pixels) where the cursor's angle is [theta],
+  /// or null when the ring cannot be read there.
+  Offset? _ringPointAt(double theta) {
+    for (var i = 0; i + 1 < _ringTable.length; i++) {
+      final (a, p) = _ringTable[i];
+      final (b, q) = _ringTable[i + 1];
+      final span = _wrapAngle(b - a);
+      if (span.abs() < 1e-6 || span.abs() > 0.6) continue;
+      final into = _wrapAngle(theta - a);
+      if (into * span < 0 || into.abs() > span.abs()) continue;
+      return Offset.lerp(p, q, into / span);
+    }
+    return null;
+  }
+
+  /// Draws the guide for a turn of [turn] radians about [axis].
+  void _showRotationGuide(int axis, double turn, bool snapped) {
+    if (_ringTable.length < 8) {
+      _rotationGuide.value = null;
+      return;
+    }
+    final ticks = <RotationTick>[];
+    for (var k = 0; k < 24; k++) {
+      final point = _ringPointAt(_ringStartAngle + k * _snapStep);
+      if (point == null) continue;
+      final length = k % 6 == 0 ? 0.28 : (k % 3 == 0 ? 0.18 : 0.09);
+      ticks.add(RotationTick(point, length));
+    }
+    _rotationGuide.value = RotationGuide(
+      axis: axis,
+      centre: _ringCentre,
+      start: _ringPointAt(_ringStartAngle),
+      current: _ringPointAt(_ringStartAngle + turn),
+      ticks: ticks,
+      degrees: turn * 180 / math.pi,
+      snapped: snapped,
+    );
+  }
+
+  /// How far to shift a move along [axis] (scene units) so it lands on a mark, and
+  /// draws the measuring guide for it. [along] is how far the cursor has taken the
+  /// object from where the drag began. Holding Shift moves freely.
+  double _measureShift(int axis, double along) {
+    final (dx, dy, dz) = ViewportController.gizmoAxisDirections[axis];
+    final (sx, sy, sz) = _gizmoStart;
+    final guides = _viewport.moveGuides(
+      axis,
+      (sx + dx * along, sy + dy * along, sz + dz * along),
+      10 / _panScale,
+      snap: !HardwareKeyboard.instance.isShiftPressed,
+    );
+    final lines = <MeasureLine>[];
+    for (final line in guides.lines) {
+      final from = _viewport.screenPoint(line.from);
+      final to = _viewport.screenPoint(line.to);
+      if (from == null || to == null) continue;
+      final (ax, ay, az) = line.from;
+      final (bx, by, bz) = line.to;
+      final length = math.sqrt(
+        (bx - ax) * (bx - ax) + (by - ay) * (by - ay) + (bz - az) * (bz - az),
+      );
+      lines.add(MeasureLine(from, to, line.kind, length));
+    }
+    _measureLines.value = lines;
+    return guides.shift;
   }
 
   /// Turns the active object about the dragged ring's scene axis by how far
@@ -470,8 +607,10 @@ void _handlePanStart(DragStartDetails details, double scale) {
     // Adding up the small steps lets the turn go past half a circle.
     _ringTotal += _viewport.angleDifference(_ringPreviousAngle, angle);
     _ringPreviousAngle = angle;
+    final applied = _snappedTurn(_ringTotal);
+    _showRotationGuide(axis, applied, applied != _ringTotal);
     _studio.setActiveRotation(
-      _viewport.rotatedEuler(_ringStartRotation, axis, _ringTotal),
+      _viewport.rotatedEuler(_ringStartRotation, axis, applied),
     );
   }
 
@@ -562,7 +701,8 @@ void _handlePanStart(DragStartDetails details, double scale) {
     final param = _viewport.axisParam(_gizmoStart, axis, x, y);
     if (param == null) return;
     final (dx, dy, dz) = ViewportController.gizmoAxisDirections[axis];
-    final along = param - _gizmoStartParam;
+    final raw = param - _gizmoStartParam;
+    final along = raw + _measureShift(axis, raw);
     final (sx, sy, sz) = _gizmoStart;
     _studio.setActivePosition((
       sx + dx * along,
@@ -574,8 +714,11 @@ void _handlePanStart(DragStartDetails details, double scale) {
 void _endDrag() {
     _surfaceDrag = false;
     _editedJoint = null;
+    _measureLines.value = const [];
+    _viewport.endMoveGuides();
     _dialDrag = false;
     _dialBone = null;
+    _rotationGuide.value = null;
     _dialLit.value = 0;
     if (_studio.grabbing) _studio.confirmGrab();
     _draggedJoint = null;
@@ -730,6 +873,22 @@ void _updateHover(Offset pointer, double scale) {
               fit: StackFit.expand,
               children: [
                 Texture(textureId: textureId),
+                IgnorePointer(
+                  child: CustomPaint(
+                    painter: MeasureGuidePainter(
+                      lines: _measureLines,
+                      renderWidth: _renderSize.width,
+                    ),
+                  ),
+                ),
+                IgnorePointer(
+                  child: CustomPaint(
+                    painter: RotationGuidePainter(
+                      guide: _rotationGuide,
+                      renderWidth: _renderSize.width,
+                    ),
+                  ),
+                ),
                 IgnorePointer(
                   child: CustomPaint(
                     painter: RollDialPainter(

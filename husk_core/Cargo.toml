@@ -13,7 +13,7 @@ wgpu = "22"
 pollster = "0.3"
 bytemuck = { version = "1", features = ["derive"] }
 glam = "0.29"
-gltf = { version = "1", features = ["import", "utils"] }
+gltf = { version = "1", features = ["import", "utils", "KHR_texture_transform", "KHR_materials_emissive_strength"] }
 image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"

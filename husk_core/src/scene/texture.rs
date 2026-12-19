@@ -293,6 +293,187 @@ pub fn read_image_file(path: &str) -> Result<(ImageData, Option<String>), String
     decode_image(&bytes, &name)
 }
 
+/// What a picture of a material set is for (see `choose_pbr_files`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PbrTarget {
+    Colour,
+    Normal,
+    Roughness,
+    Metalness,
+    Occlusion,
+    Emissive,
+}
+
+impl PbrTarget {
+    /// The extra map this is, or None for the base colour.
+    pub fn map_kind(self) -> Option<super::material::MapKind> {
+        use super::material::MapKind;
+        match self {
+            PbrTarget::Colour => None,
+            PbrTarget::Normal => Some(MapKind::Normal),
+            PbrTarget::Roughness => Some(MapKind::Roughness),
+            PbrTarget::Metalness => Some(MapKind::Metalness),
+            PbrTarget::Occlusion => Some(MapKind::Occlusion),
+            PbrTarget::Emissive => Some(MapKind::Emissive),
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            PbrTarget::Colour => "colour",
+            PbrTarget::Normal => "normal",
+            PbrTarget::Roughness => "roughness",
+            PbrTarget::Metalness => "metalness",
+            PbrTarget::Occlusion => "occlusion",
+            PbrTarget::Emissive => "emission",
+        }
+    }
+}
+
+/// What a file name says a picture is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum PbrPart {
+    Colour,
+    Normal,
+    Roughness,
+    Metalness,
+    Occlusion,
+    Emissive,
+    /// Occlusion in red, roughness in green, metalness in blue (`_orm`, `_arm`).
+    Packed,
+    /// Roughness in green and metalness in blue (glTF's own).
+    Finish,
+    /// Height, displacement, bump: not used yet.
+    Unused,
+}
+
+/// What a picture file is for, from its name, and whether it is a DirectX normal
+/// map. None for a file that is not a PNG or JPG, or whose name says nothing. The
+/// last word of the name that Husk knows decides (`brick_2k_normal_gl.png`).
+fn pbr_part_of(file_name: &str) -> Option<(PbrPart, bool)> {
+    let lower = file_name.to_lowercase();
+    let (stem, extension) = lower.rsplit_once('.')?;
+    if !matches!(extension, "png" | "jpg" | "jpeg") {
+        return None;
+    }
+    let words: Vec<&str> = stem
+        .split(|c: char| !c.is_ascii_alphanumeric())
+        .filter(|word| !word.is_empty())
+        .collect();
+    let directx = words
+        .iter()
+        .any(|word| matches!(*word, "dx" | "directx" | "normaldx"));
+    for word in words.iter().rev() {
+        let part = match *word {
+            "color" | "colour" | "albedo" | "basecolor" | "basecolour" | "diffuse" | "diff"
+            | "col" | "base" => PbrPart::Colour,
+            "normal" | "normaldx" | "normalgl" | "nor" | "nrm" | "norm" => PbrPart::Normal,
+            "roughness" | "rough" | "rgh" => PbrPart::Roughness,
+            "metalness" | "metallic" | "metal" | "mtl" => PbrPart::Metalness,
+            "ao" | "occlusion" | "ambientocclusion" => PbrPart::Occlusion,
+            "emissive" | "emission" | "emit" | "glow" => PbrPart::Emissive,
+            "orm" | "arm" => PbrPart::Packed,
+            "metallicroughness" | "metalroughness" => PbrPart::Finish,
+            "height" | "displacement" | "disp" | "bump" => PbrPart::Unused,
+            _ => continue,
+        };
+        return Some((part, directx));
+    }
+    None
+}
+
+/// The pictures chosen from a folder: for each use, the number of the file
+/// (in the list of names given), and what the user should be told.
+#[derive(Debug, Default)]
+pub struct PbrChoice {
+    pub targets: Vec<(PbrTarget, usize)>,
+    pub notes: Vec<String>,
+}
+
+fn pick_part(
+    found: &[(PbrPart, usize, bool)],
+    names: &[String],
+    part: PbrPart,
+    label: &str,
+    notes: &mut Vec<String>,
+) -> Option<usize> {
+    let mut same: Vec<&(PbrPart, usize, bool)> =
+        found.iter().filter(|entry| entry.0 == part).collect();
+    if same.iter().any(|entry| !entry.2) {
+        same.retain(|entry| !entry.2);
+    }
+    let chosen = **same.first()?;
+    if chosen.2 {
+        notes.push(format!(
+            "'{}' is a DirectX normal map: the bumps may look inverted",
+            names[chosen.1]
+        ));
+    }
+    if same.len() > 1 {
+        notes.push(format!(
+            "Several pictures fit the {label}: used '{}'",
+            names[chosen.1]
+        ));
+    }
+    Some(chosen.1)
+}
+
+/// Chooses which file of a folder is the colour, the normal map, and so on, from
+/// the file names alone. A picture of its own beats a packed one, an OpenGL normal
+/// map beats a DirectX one, and files are taken in name order.
+pub fn choose_pbr_files(names: &[String]) -> PbrChoice {
+    let mut order: Vec<usize> = (0..names.len()).collect();
+    order.sort_by_key(|&index| names[index].to_lowercase());
+    let mut found: Vec<(PbrPart, usize, bool)> = Vec::new();
+    let mut unknown: Vec<&str> = Vec::new();
+    for &index in &order {
+        match pbr_part_of(&names[index]) {
+            Some((part, directx)) => found.push((part, index, directx)),
+            None => {
+                let lower = names[index].to_lowercase();
+                if lower.ends_with(".png") || lower.ends_with(".jpg") || lower.ends_with(".jpeg") {
+                    unknown.push(&names[index]);
+                }
+            }
+        }
+    }
+    let mut notes: Vec<String> = Vec::new();
+    let colour = pick_part(&found, names, PbrPart::Colour, "colour", &mut notes);
+    let normal = pick_part(&found, names, PbrPart::Normal, "normal map", &mut notes);
+    let rough = pick_part(&found, names, PbrPart::Roughness, "roughness", &mut notes);
+    let metal = pick_part(&found, names, PbrPart::Metalness, "metalness", &mut notes);
+    let occlusion = pick_part(&found, names, PbrPart::Occlusion, "occlusion", &mut notes);
+    let glow = pick_part(&found, names, PbrPart::Emissive, "emission", &mut notes);
+    let packed = pick_part(&found, names, PbrPart::Packed, "packed set", &mut notes);
+    let finish = pick_part(&found, names, PbrPart::Finish, "packed finish", &mut notes);
+    let mut targets: Vec<(PbrTarget, usize)> = Vec::new();
+    let mut add = |target: PbrTarget, file: Option<usize>| {
+        if let Some(file) = file {
+            targets.push((target, file));
+        }
+    };
+    add(PbrTarget::Colour, colour);
+    add(PbrTarget::Normal, normal);
+    add(PbrTarget::Roughness, rough.or(finish).or(packed));
+    add(PbrTarget::Metalness, metal.or(finish).or(packed));
+    add(PbrTarget::Occlusion, occlusion.or(packed));
+    add(PbrTarget::Emissive, glow);
+    for entry in found.iter().filter(|entry| entry.0 == PbrPart::Unused) {
+        notes.push(format!("Not used yet (height maps): {}", names[entry.1]));
+    }
+    if !unknown.is_empty() {
+        let shown: Vec<&str> = unknown.iter().copied().take(3).collect();
+        let more = unknown.len() - shown.len();
+        let tail = if more > 0 {
+            format!(" and {more} more")
+        } else {
+            String::new()
+        };
+        notes.push(format!("Not recognised: {}{tail}", shown.join(", ")));
+    }
+    PbrChoice { targets, notes }
+}
+
 /// The sizes of the smaller copies of an image of `width` x `height`: half size
 /// (rounded down, at least 1) again and again until 1 x 1. Empty for 1 x 1.
 pub fn mip_sizes(width: u32, height: u32) -> Vec<(u32, u32)> {
@@ -307,11 +488,24 @@ pub fn mip_sizes(width: u32, height: u32) -> Vec<(u32, u32)> {
 }
 
 /// The standard sRGB curve, from a colour value (0 to 1) to linear light.
-fn srgb_to_linear(c: f32) -> f32 {
+  pub(crate) fn srgb_to_linear(c: f32) -> f32 {
     if c <= 0.04045 {
         c / 12.92
     } else {
         ((c + 0.055) / 1.055).powf(2.4)
+    }
+}
+
+/// The standard sRGB curve backwards on a number: linear light to a colour
+/// value, both from 0 to 1. A number outside is held inside, and 1 stays 1.
+pub(crate) fn linear_to_srgb(v: f32) -> f32 {
+    let v = if v.is_finite() { v.clamp(0.0, 1.0) } else { 0.0 };
+    if v >= 1.0 {
+        1.0
+    } else if v <= 0.003_130_8 {
+        v * 12.92
+    } else {
+        1.055 * v.powf(1.0 / 2.4) - 0.055
     }
 }
 
@@ -420,6 +614,83 @@ mod tests {
             .write_to(&mut out, image::ImageFormat::Png)
             .unwrap();
         out.into_inner()
+    }
+
+    #[test]
+    fn a_folders_files_are_matched_to_their_uses_by_name() {
+        let names: Vec<String> = [
+            "Brick_Color.png",
+            "Brick_NormalDX.png",
+            "Brick_NormalGL.png",
+            "Brick_Roughness.jpg",
+            "Brick_AmbientOcclusion.png",
+            "Brick_Displacement.png",
+            "Brick_Metalness.png",
+            "readme.txt",
+            "preview.jpg",
+        ]
+        .iter()
+        .map(|name| name.to_string())
+        .collect();
+        let choice = choose_pbr_files(&names);
+        let file = |target: PbrTarget| {
+            choice
+                .targets
+                .iter()
+                .find(|(found, _)| *found == target)
+                .map(|(_, index)| names[*index].as_str())
+        };
+        assert_eq!(file(PbrTarget::Colour), Some("Brick_Color.png"));
+        assert_eq!(file(PbrTarget::Normal), Some("Brick_NormalGL.png"));
+        assert_eq!(file(PbrTarget::Roughness), Some("Brick_Roughness.jpg"));
+        assert_eq!(file(PbrTarget::Metalness), Some("Brick_Metalness.png"));
+        assert_eq!(file(PbrTarget::Occlusion), Some("Brick_AmbientOcclusion.png"));
+        assert_eq!(file(PbrTarget::Emissive), None);
+        assert!(choice.notes.iter().any(|note| note.contains("Brick_Displacement")));
+        assert!(choice.notes.iter().any(|note| note.contains("preview.jpg")));
+        assert!(!choice.notes.iter().any(|note| note.contains("DirectX")));
+    }
+
+    #[test]
+    fn a_packed_picture_fills_what_has_no_picture_of_its_own() {
+        let names: Vec<String> = ["wall_albedo.png", "wall_arm_2k.png"]
+            .iter()
+            .map(|name| name.to_string())
+            .collect();
+        let choice = choose_pbr_files(&names);
+        assert_eq!(
+            choice.targets,
+            vec![
+                (PbrTarget::Colour, 0),
+                (PbrTarget::Roughness, 1),
+                (PbrTarget::Metalness, 1),
+                (PbrTarget::Occlusion, 1),
+            ]
+        );
+        // A picture of its own wins over the packed one for that use.
+        let names: Vec<String> = ["a_orm.png", "a_roughness.png"]
+            .iter()
+            .map(|name| name.to_string())
+            .collect();
+        let choice = choose_pbr_files(&names);
+        assert!(choice.targets.contains(&(PbrTarget::Roughness, 1)));
+        assert!(choice.targets.contains(&(PbrTarget::Metalness, 0)));
+        assert!(choice.targets.contains(&(PbrTarget::Occlusion, 0)));
+    }
+
+    #[test]
+    fn a_directx_normal_map_is_used_alone_with_a_warning_and_a_folder_of_nothing_gives_nothing() {
+        let names = vec![String::from("tile_normal_dx.png")];
+        let choice = choose_pbr_files(&names);
+        assert_eq!(choice.targets, vec![(PbrTarget::Normal, 0)]);
+        assert!(choice.notes.iter().any(|note| note.contains("DirectX")));
+
+        let names: Vec<String> = ["notes.txt", "photo.jpg", "model.glb"]
+            .iter()
+            .map(|name| name.to_string())
+            .collect();
+        assert!(choose_pbr_files(&names).targets.is_empty());
+        assert!(choose_pbr_files(&[]).targets.is_empty());
     }
 
     #[test]

@@ -507,6 +507,132 @@ fn animation_range(scene: &Scene, object_node: &[Option<usize>]) -> Option<(f32,
     }
 }
 
+/// Embeds `picture` once (by `key`) and returns how a material points at it.
+fn map_info(
+    key: [u64; 2],
+    picture: &super::texture::ImageData,
+    look: &super::material::Material,
+    buffers: &mut Buffers,
+    images_json: &mut Vec<Json>,
+    textures_json: &mut Vec<Json>,
+    written: &mut HashMap<[u64; 2], usize>,
+) -> Result<Json, String> {
+    let index = match written.get(&key) {
+        Some(found) => *found,
+        None => {
+            let png = picture.png_bytes()?;
+            let view = buffers.view(&png, None);
+            images_json.push(json!({
+                "name": picture.name,
+                "mimeType": "image/png",
+                "bufferView": view,
+            }));
+            textures_json.push(json!({ "sampler": 0, "source": images_json.len() - 1 }));
+            written.insert(key, textures_json.len() - 1);
+            textures_json.len() - 1
+        }
+    };
+    let mut info = json!({ "index": index, "texCoord": 0 });
+    if look.tiling != [1.0, 1.0] || look.offset != [0.0, 0.0] {
+        info["extensions"] = json!({
+            "KHR_texture_transform": { "offset": look.offset, "scale": look.tiling }
+        });
+    }
+    Ok(info)
+}
+
+/// One picture with roughness in green and metalness in blue, as glTF wants
+/// them. A missing one is white, so the factor alone counts.
+fn packed_picture(
+    rough: Option<&super::texture::ImageData>,
+    metal: Option<&super::texture::ImageData>,
+) -> Result<super::texture::ImageData, String> {
+    let sources = [rough, metal];
+    let width = sources.iter().flatten().map(|p| p.width).max().unwrap_or(1);
+    let height = sources.iter().flatten().map(|p| p.height).max().unwrap_or(1);
+    let read = |picture: Option<&super::texture::ImageData>, x: u32, y: u32, channel: usize| {
+        picture.map_or(255, |p| {
+            let px = (x as u64 * p.width as u64 / width as u64) as usize;
+            let py = (y as u64 * p.height as u64 / height as u64) as usize;
+            p.pixels[(py * p.width as usize + px) * 4 + channel]
+        })
+    };
+    let mut pixels = Vec::with_capacity(width as usize * height as usize * 4);
+    for y in 0..height {
+        for x in 0..width {
+            pixels.extend_from_slice(&[255, read(rough, x, y, 1), read(metal, x, y, 2), 255]);
+        }
+    }
+    super::texture::ImageData::from_rgba("roughness_metalness", width, height, pixels)
+}
+
+/// Writes the glow and the extra maps of one material. Returns whether a
+/// texture transform was used.
+fn add_material_maps(
+    scene: &Scene,
+    look: &super::material::Material,
+    has_uvs: bool,
+    entry: &mut Json,
+    buffers: &mut Buffers,
+    images_json: &mut Vec<Json>,
+    textures_json: &mut Vec<Json>,
+    written: &mut HashMap<[u64; 2], usize>,
+) -> Result<bool, String> {
+    let peak = look.emissive.iter().copied().fold(0.0_f32, f32::max);
+    if peak > 0.0 {
+        let scale = peak.max(1.0);
+        entry["emissiveFactor"] = json!(look.emissive.map(|c| c / scale));
+        if peak > 1.0 {
+            entry["extensions"]["KHR_materials_emissive_strength"] =
+                json!({ "emissiveStrength": peak });
+        }
+    }
+    if !has_uvs {
+        return Ok(false);
+    }
+    let get = |slot: usize| {
+        look.maps[slot].and_then(|id| scene.image(id).map(|picture| (id, picture.clone())))
+    };
+    let mut any = false;
+    for (slot, name) in [(0, "normalTexture"), (3, "occlusionTexture"), (4, "emissiveTexture")] {
+        if let Some((id, picture)) = get(slot) {
+            let mut info = map_info(
+                [id, id], &picture, look, buffers, images_json, textures_json, written,
+            )?;
+            if slot == 0 {
+                info["scale"] = json!(look.normal_strength);
+            }
+            entry[name] = info;
+            any = true;
+        }
+    }
+    let (rough, metal) = (get(1), get(2));
+    let finish = match (&rough, &metal) {
+        (None, None) => None,
+        (Some((a, picture)), Some((b, _))) if a == b => Some(map_info(
+            [*a, *a], picture, look, buffers, images_json, textures_json, written,
+        )?),
+        _ => {
+            let packed = packed_picture(
+                rough.as_ref().map(|(_, p)| &**p),
+                metal.as_ref().map(|(_, p)| &**p),
+            )?;
+            let key = [
+                rough.as_ref().map_or(0, |(id, _)| *id),
+                metal.as_ref().map_or(0, |(id, _)| *id),
+            ];
+            Some(map_info(
+                key, &packed, look, buffers, images_json, textures_json, written,
+            )?)
+        }
+    };
+    if let Some(info) = finish {
+        entry["pbrMetallicRoughness"]["metallicRoughnessTexture"] = info;
+        any = true;
+    }
+    Ok(any && (look.tiling != [1.0, 1.0] || look.offset != [0.0, 0.0]))
+}
+
 /// Makes the whole scene into the bytes of a .glb file.
 pub fn scene_to_glb(scene: &Scene) -> Result<GlbExport, String> {
     let count = scene.objects.len();
@@ -666,6 +792,7 @@ pub fn scene_to_glb(scene: &Scene) -> Result<GlbExport, String> {
     let mut textures_json: Vec<Json> = Vec::new();
     let mut texture_of_image: HashMap<u64, usize> = HashMap::new();
     let mut uses_texture_transform = false;
+    let mut maps_written: HashMap<[u64; 2], usize> = HashMap::new();
     let mut cameras: Vec<Json> = Vec::new();
     let mut lights: Vec<Json> = Vec::new();
     let mut geometry: HashMap<usize, Geometry> = HashMap::new();
@@ -806,9 +933,9 @@ pub fn scene_to_glb(scene: &Scene) -> Result<GlbExport, String> {
                     "name": object.name,
                     "pbrMetallicRoughness": {
                         "baseColorFactor": [
-                            material.base_color[0],
-                            material.base_color[1],
-                            material.base_color[2],
+                            super::texture::srgb_to_linear(material.base_color[0]),
+                            super::texture::srgb_to_linear(material.base_color[1]),
+                            super::texture::srgb_to_linear(material.base_color[2]),
                             1.0
                         ],
                         "metallicFactor": material.metalness,
@@ -854,6 +981,19 @@ pub fn scene_to_glb(scene: &Scene) -> Result<GlbExport, String> {
                         let last = materials.len() - 1;
                         materials[last]["pbrMetallicRoughness"]["baseColorTexture"] = info;
                     }
+                }
+                let last = materials.len() - 1;
+                if add_material_maps(
+                    scene,
+                    &material,
+                    geo.uvs.is_some(),
+                    &mut materials[last],
+                    &mut buffers,
+                    &mut images_json,
+                    &mut textures_json,
+                    &mut maps_written,
+                )? {
+                    uses_texture_transform = true;
                 }
                 meshes.push(json!({
                     "name": object.name,
@@ -1074,6 +1214,15 @@ pub fn scene_to_glb(scene: &Scene) -> Result<GlbExport, String> {
         match root.get_mut("extensionsUsed").and_then(|list| list.as_array_mut()) {
             Some(list) => list.push(json!("KHR_texture_transform")),
             None => root["extensionsUsed"] = json!(["KHR_texture_transform"]),
+        }
+    }
+    if materials
+        .iter()
+        .any(|entry| entry["extensions"].get("KHR_materials_emissive_strength").is_some())
+    {
+        match root.get_mut("extensionsUsed").and_then(|list| list.as_array_mut()) {
+            Some(list) => list.push(json!("KHR_materials_emissive_strength")),
+            None => root["extensionsUsed"] = json!(["KHR_materials_emissive_strength"]),
         }
     }
     if !buffers.bin.is_empty() {
@@ -1694,6 +1843,63 @@ mod tests {
             });
         }
         scene
+    }
+
+    #[test]
+    fn the_extra_maps_go_out_and_come_back() {
+        let mut scene = textured_scene();
+        for (id, colour) in [
+            (6, [128, 128, 255, 255]),
+            (7, [0, 100, 0, 255]),
+            (8, [0, 0, 50, 255]),
+            (9, [200, 0, 0, 255]),
+            (10, [9, 9, 9, 255]),
+        ] {
+            let picture =
+                crate::scene::texture::ImageData::from_rgba("map", 1, 1, colour.to_vec()).unwrap();
+            scene.images.push((id, std::sync::Arc::new(picture)));
+        }
+        for object in scene.objects.iter_mut() {
+            object.material.maps = [Some(6), Some(7), Some(8), Some(9), Some(10)];
+            object.material.normal_strength = 1.5;
+            object.material.emissive = [4.0; 3];
+        }
+        let exported = scene_to_glb(&scene).expect("the scene exports");
+        let (document, buffers, images) =
+            gltf::import_slice(&exported.bytes).expect("the glTF crate reads the file");
+        let model =
+            crate::import::mesh::static_model_from_gltf(&images, &document, &buffers, 1000)
+                .unwrap();
+        let look = &model.parts[0].material;
+        assert!(look.maps.iter().all(|map| map.is_some()));
+        assert_eq!(look.maps[1], look.maps[2]);
+        assert_eq!(look.normal_strength, 1.5);
+        assert_eq!(look.emissive, [4.0; 3]);
+        assert_eq!((look.tiling, look.offset), ([2.0, 3.0], [0.25, 0.5]));
+        let packed = model.images[look.maps[1].unwrap()].as_ref().unwrap();
+        assert_eq!(&packed.pixels[1..3], &[100, 50]);
+    }
+
+    #[test]
+    fn the_base_colour_goes_out_as_linear_light_and_comes_back_as_it_was() {
+        let mut scene = textured_scene();
+        for object in scene.objects.iter_mut() {
+            object.material.base_color = [0.5, 0.25, 1.0];
+        }
+        let exported = scene_to_glb(&scene).expect("the scene exports");
+        let (json, _) = parse(&exported.bytes);
+        let factor = &json["materials"][0]["pbrMetallicRoughness"]["baseColorFactor"];
+        assert!((number(factor, 0) - 0.214041).abs() < 1e-4);
+        assert!((number(factor, 1) - 0.050876).abs() < 1e-4);
+        assert!((number(factor, 2) - 1.0).abs() < 1e-6);
+        let (document, buffers, images) =
+            gltf::import_slice(&exported.bytes).expect("the glTF crate reads the file");
+        let model =
+            crate::import::mesh::static_model_from_gltf(&images, &document, &buffers, 1000)
+                .unwrap();
+        for (got, want) in model.parts[0].material.base_color.iter().zip([0.5, 0.25, 1.0]) {
+            assert!((got - want).abs() < 1e-4, "{got} vs {want}");
+        }
     }
 
     #[test]

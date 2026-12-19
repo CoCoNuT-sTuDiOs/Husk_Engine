@@ -808,6 +808,15 @@ String? placeBoneAt(double x, double y) {
     return applied;
   }
 
+/// Puts a whole folder of material pictures on the active object (colour, normal,
+  /// roughness, metalness, occlusion, emission), matched by file name. Returns a
+  /// message.
+  String setActivePbrFolder(String path) {
+    final (applied, message) = rust.setActiveObjectPbrFolder(path: path);
+    if (applied) notifyListeners();
+    return message;
+  }
+
   /// The active object's own X, Y and Z axes as directions in the scene.
   List<(double, double, double)> get activeLocalAxes {
     final (x, y, z) = rust.activeObjectAxes();

@@ -90,10 +90,16 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   double dco_decode_f_64(dynamic raw);
 
   @protected
+  GuideLine dco_decode_guide_line(dynamic raw);
+
+  @protected
   List<String> dco_decode_list_String(dynamic raw);
 
   @protected
   List<bool> dco_decode_list_bool(dynamic raw);
+
+  @protected
+  List<GuideLine> dco_decode_list_guide_line(dynamic raw);
 
   @protected
   List<ObjectMapSlot> dco_decode_list_object_map_slot(dynamic raw);
@@ -117,6 +123,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   List<(double, double)> dco_decode_list_record_f_32_f_32(dynamic raw);
+
+  @protected
+  MoveGuides dco_decode_move_guides(dynamic raw);
 
   @protected
   ObjectLight dco_decode_object_light(dynamic raw);
@@ -353,10 +362,16 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   double sse_decode_f_64(SseDeserializer deserializer);
 
   @protected
+  GuideLine sse_decode_guide_line(SseDeserializer deserializer);
+
+  @protected
   List<String> sse_decode_list_String(SseDeserializer deserializer);
 
   @protected
   List<bool> sse_decode_list_bool(SseDeserializer deserializer);
+
+  @protected
+  List<GuideLine> sse_decode_list_guide_line(SseDeserializer deserializer);
 
   @protected
   List<ObjectMapSlot> sse_decode_list_object_map_slot(
@@ -386,6 +401,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   List<(double, double)> sse_decode_list_record_f_32_f_32(
     SseDeserializer deserializer,
   );
+
+  @protected
+  MoveGuides sse_decode_move_guides(SseDeserializer deserializer);
 
   @protected
   ObjectLight sse_decode_object_light(SseDeserializer deserializer);
@@ -670,10 +688,19 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   void sse_encode_f_64(double self, SseSerializer serializer);
 
   @protected
+  void sse_encode_guide_line(GuideLine self, SseSerializer serializer);
+
+  @protected
   void sse_encode_list_String(List<String> self, SseSerializer serializer);
 
   @protected
   void sse_encode_list_bool(List<bool> self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_list_guide_line(
+    List<GuideLine> self,
+    SseSerializer serializer,
+  );
 
   @protected
   void sse_encode_list_object_map_slot(
@@ -716,6 +743,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
     List<(double, double)> self,
     SseSerializer serializer,
   );
+
+  @protected
+  void sse_encode_move_guides(MoveGuides self, SseSerializer serializer);
 
   @protected
   void sse_encode_object_light(ObjectLight self, SseSerializer serializer);

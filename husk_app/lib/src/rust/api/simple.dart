@@ -709,6 +709,41 @@ bool setActiveObjectMapValues({
   emissionStrength: emissionStrength,
 );
 
+/// Call when a drag of the active object along an arrow begins: the boxes the
+/// measuring guide needs are worked out now, and not again on every move.
+void beginMoveGuides() => RustLib.instance.api.crateApiSimpleBeginMoveGuides();
+
+/// Call when the drag ends: the boxes are let go.
+void endMoveGuides() => RustLib.instance.api.crateApiSimpleEndMoveGuides();
+
+/// The measuring guide for the active object being moved along `axis` (0 = X,
+/// 1 = Y, 2 = Z) to the scene position `position`: the gaps to the nearest things on
+/// either side and to the ground (in scene units), and a `shift` that puts it
+/// exactly touching, as far from the nearest thing as another gap in the scene, or
+/// lined up, when one of those is within `threshold_pixels` of the screen. With
+/// `snap` off the shift is 0.
+MoveGuides moveGuides({
+  required int axis,
+  required (double, double, double) position,
+  required double thresholdPixels,
+  required bool snap,
+}) => RustLib.instance.api.crateApiSimpleMoveGuides(
+  axis: axis,
+  position: position,
+  thresholdPixels: thresholdPixels,
+  snap: snap,
+);
+
+/// Puts a whole set of material pictures from a folder on the active object, as
+/// one undo step. The files are matched by name (`_color`, `_albedo`, `_normal`,
+/// `_roughness`, `_metalness`, `_ao`, `_emissive`, packed `_orm`, and so on); the
+/// object's extra maps are replaced by the set, and its colour picture stays when
+/// the folder has none. Nothing changes, and the reason is given, when one picture
+/// cannot be read or the set does not fit in memory. Returns (true, summary) or
+/// (false, reason).
+(bool, String) setActiveObjectPbrFolder({required String path}) =>
+    RustLib.instance.api.crateApiSimpleSetActiveObjectPbrFolder(path: path);
+
 /// Adds a scene camera where the viewport is looking from, pointing the
 /// way the viewport looks. Returns its index. The active object does not
 /// change.
@@ -995,6 +1030,49 @@ class BoneLimit {
           x == other.x &&
           y == other.y &&
           z == other.z;
+}
+
+/// One line of the measuring guide, in the scene. `kind` is "gap" (the free space
+/// between two things), "equal" (a gap as wide as another gap in the scene) or
+/// "align" (two things lined up).
+class GuideLine {
+  final (double, double, double) from;
+  final (double, double, double) to;
+  final String kind;
+
+  const GuideLine({required this.from, required this.to, required this.kind});
+
+  @override
+  int get hashCode => from.hashCode ^ to.hashCode ^ kind.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is GuideLine &&
+          runtimeType == other.runtimeType &&
+          from == other.from &&
+          to == other.to &&
+          kind == other.kind;
+}
+
+/// What the measuring guide says about moving the active object along one axis:
+/// how far to move it on top of where the cursor put it, and the lines to draw.
+class MoveGuides {
+  final double shift;
+  final List<GuideLine> lines;
+
+  const MoveGuides({required this.shift, required this.lines});
+
+  @override
+  int get hashCode => shift.hashCode ^ lines.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is MoveGuides &&
+          runtimeType == other.runtimeType &&
+          shift == other.shift &&
+          lines == other.lines;
 }
 
 /// A light as the Properties panel shows it: sun or point, colour (red,
