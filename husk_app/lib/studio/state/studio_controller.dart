@@ -817,6 +817,16 @@ String? placeBoneAt(double x, double y) {
     return message;
   }
 
+
+/// Makes the pattern of [recipe] and puts it on the active object, with its normal,
+  /// roughness and occlusion maps (see `generate_texture_on_active_object` in the
+  /// engine). Returns whether it worked, and a message.
+  (bool, String) generateTexture(rust.TextureRecipe recipe) {
+    final (applied, message) = rust.generateTextureOnActiveObject(recipe: recipe);
+    if (applied) notifyListeners();
+    return (applied, message);
+  }
+
   /// The active object's own X, Y and Z axes as directions in the scene.
   List<(double, double, double)> get activeLocalAxes {
     final (x, y, z) = rust.activeObjectAxes();

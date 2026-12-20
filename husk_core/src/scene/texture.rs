@@ -23,7 +23,7 @@ pub const MAX_SOURCE_PIXELS: u64 = 25_000_000;
 
 /// The most memory (bytes of pixels) the scene's images may use together,
 /// counting the ones the undo history still holds.
-pub const MAX_TOTAL_BYTES: usize = 256 * 1024 * 1024;
+pub const MAX_TOTAL_BYTES: usize = 700 * 1024 * 1024;
 
 /// A picture file bigger than this is refused before it is read.
 pub const MAX_FILE_BYTES: u64 = 64 * 1024 * 1024;

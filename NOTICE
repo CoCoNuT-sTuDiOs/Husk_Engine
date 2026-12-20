@@ -103,6 +103,29 @@ husk_core/src/render/shader.wgsl (normal maps)
     Without Precomputed Tangents", ShaderX5), where Blender uses stored MikkTSpace
     tangents (BKE_mesh_calc_loop_tangent_ex, mesh_tangent.cc).
 
+husk_core/src/scene/pattern.rs
+  hash_uint2 and integer_noise: from the Jenkins lookup3 hash and integer_noise of
+    gpu_shader_common_hash.bsl.hh (lookup3 is by Bob Jenkins, public domain).
+  perlin2, grad2, fade, bi_mix: from noise_perlin, noise_grad, fade and bi_mix of
+    gpu_shader_material_noise.bsl.hh, with the lattice wrapped so that it repeats.
+  noise_fbm: from noise_fbm of gpu_shader_material_fractal_noise.bsl.hh.
+  calc_brick: from calc_brick_texture and node_tex_brick of
+    gpu_shader_material_tex_brick.bsl.hh, without the squash.
+    The checker: from node_tex_checker of gpu_shader_material_tex_checker.bsl.hh.
+  Marble and wood: the wave of calc_wave and node_tex_wave
+  (gpu_shader_material_tex_wave.bsl.hh), sine profile, bent by noise.
+
+husk_core/src/scene/pattern_extra.rs
+  hash_pcg2d, hash_pcg3d, to_unit: hash_pcg2d_i, hash_pcg3d_i and int_to_float_01 of
+    blenlib/intern/noise.cc.
+  voronoi: voronoi_f1 and voronoi_distance_to_edge (2D, Euclidean) of the same file,
+    after Inigo Quilez (MIT), with the cells wrapped so that the pattern repeats.
+  ridged, hetero_terrain: perlin_ridged_multi_fractal and perlin_hetero_terrain of the
+    same file, with a lacunarity of 2 and wrapped noise.
+  Magic: MagicFunction::call of node_shader_tex_magic.cc.
+    Copyright 2011 Blender Authors, GPL-2.0-or-later.
+    Copyright 2019-2023 Blender Authors, GPL-2.0-or-later.
+
 THIRD-PARTY LIBRARIES
 
 Husk is built with these libraries, each under its own licence (see each

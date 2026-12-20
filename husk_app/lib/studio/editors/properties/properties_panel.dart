@@ -10,6 +10,7 @@ import 'package:husk_app/ui/messages.dart';
 import 'package:husk_app/ui/widgets/collapsible_section.dart';
 import 'package:husk_app/ui/widgets/readout_row.dart';
 import 'package:husk_app/ui/widgets/number_field.dart';
+import 'package:husk_app/studio/editors/properties/generate_texture_dialog.dart';
 
 /// The Properties editor: collapsible sections for whatever is active,
 /// each with one clear job. More sections (and tabs, once there are several
@@ -732,6 +733,13 @@ class _MapControls extends StatelessWidget {
           child: ElevatedButton(
             onPressed: () => actions.openPbrFolder(context),
             child: const Text('Load PBR folder...'),
+          ),
+        ),
+        Padding(
+          padding: const EdgeInsets.only(bottom: 8),
+          child: ElevatedButton(
+            onPressed: () => showGenerateTextureDialog(context, studio),
+            child: const Text('Generate texture...'),
           ),
         ),
         for (final (kind, label) in _kinds) mapRow(kind, label),

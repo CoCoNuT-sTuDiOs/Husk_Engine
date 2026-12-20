@@ -6,7 +6,7 @@
 import '../frb_generated.dart';
 import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 
-// These functions are ignored because they are not marked as `pub`: `import_rigged_character`, `import_static_model`, `push_scene_camera`, `push_scene_lights`, `push_scene_models`, `rebuild_renderer_from_scene`, `save_thumbnail_if_managed`, `share_mesh_with_scene`
+// These functions are ignored because they are not marked as `pub`: `import_rigged_character`, `import_static_model`, `push_scene_camera`, `push_scene_lights`, `push_scene_models`, `rebuild_renderer_from_scene`, `recipe_from_api`, `recipe_to_api`, `save_thumbnail_if_managed`, `share_mesh_with_scene`
 
 String greet({required String name}) =>
     RustLib.instance.api.crateApiSimpleGreet(name: name);
@@ -709,6 +709,30 @@ bool setActiveObjectMapValues({
   emissionStrength: emissionStrength,
 );
 
+/// The patterns Husk can make, in the order the dialog lists them.
+List<String> texturePatternNames() =>
+    RustLib.instance.api.crateApiSimpleTexturePatternNames();
+
+/// A good starting recipe for a pattern (a checker for a name Husk does not know).
+TextureRecipe textureDefaultRecipe({required String pattern}) =>
+    RustLib.instance.api.crateApiSimpleTextureDefaultRecipe(pattern: pattern);
+
+/// A small picture (128 x 128 pixels, RGBA) of the recipe's colour, for the dialog's
+/// preview. Empty for a recipe that cannot be made.
+Uint8List texturePreview({required TextureRecipe recipe}) =>
+    RustLib.instance.api.crateApiSimpleTexturePreview(recipe: recipe);
+
+/// Makes the pattern and puts it on the active mesh as one undo step: the colour,
+/// a normal map from the pattern's height, roughness and occlusion (the extra maps
+/// the object had go). The tint becomes white and the finish comes from the maps.
+/// Nothing changes, and the reason is given, for a size outside 16 to 2048, a pattern
+/// Husk does not know, a locked object or one that is not a mesh, or pictures that do
+/// not fit in memory. Returns (true, summary) or (false, reason).
+(bool, String) generateTextureOnActiveObject({required TextureRecipe recipe}) =>
+    RustLib.instance.api.crateApiSimpleGenerateTextureOnActiveObject(
+      recipe: recipe,
+    );
+
 /// Call when a drag of the active object along an arrow begins: the boxes the
 /// measuring guide needs are worked out now, and not again on every move.
 void beginMoveGuides() => RustLib.instance.api.crateApiSimpleBeginMoveGuides();
@@ -1360,6 +1384,86 @@ class SurfaceSpot {
           object == other.object &&
           position == other.position &&
           normal == other.normal;
+}
+
+/// A pattern made inside Husk, as the Generate texture dialog sets it: which one
+/// ("checker", "brick", "tiles", "noise", "marble" or "wood"), how big the picture
+/// is (512, 1024 or 2048), and settings that each pattern uses as far as they fit
+/// it. Colours are screen colours, 0 to 1. `bump` is how deep the grooves look and
+/// `shine` how glossy the surface is, both 0 to 1.
+class TextureRecipe {
+  final String pattern;
+  final int size;
+  final int count;
+  final double mortar;
+  final double smooth;
+  final double bias;
+  final double distortion;
+  final double detail;
+  final double roughness;
+  final int seed;
+  final (double, double, double) colourA;
+  final (double, double, double) colourB;
+  final (double, double, double) colourC;
+  final double bump;
+  final double shine;
+
+  const TextureRecipe({
+    required this.pattern,
+    required this.size,
+    required this.count,
+    required this.mortar,
+    required this.smooth,
+    required this.bias,
+    required this.distortion,
+    required this.detail,
+    required this.roughness,
+    required this.seed,
+    required this.colourA,
+    required this.colourB,
+    required this.colourC,
+    required this.bump,
+    required this.shine,
+  });
+
+  @override
+  int get hashCode =>
+      pattern.hashCode ^
+      size.hashCode ^
+      count.hashCode ^
+      mortar.hashCode ^
+      smooth.hashCode ^
+      bias.hashCode ^
+      distortion.hashCode ^
+      detail.hashCode ^
+      roughness.hashCode ^
+      seed.hashCode ^
+      colourA.hashCode ^
+      colourB.hashCode ^
+      colourC.hashCode ^
+      bump.hashCode ^
+      shine.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is TextureRecipe &&
+          runtimeType == other.runtimeType &&
+          pattern == other.pattern &&
+          size == other.size &&
+          count == other.count &&
+          mortar == other.mortar &&
+          smooth == other.smooth &&
+          bias == other.bias &&
+          distortion == other.distortion &&
+          detail == other.detail &&
+          roughness == other.roughness &&
+          seed == other.seed &&
+          colourA == other.colourA &&
+          colourB == other.colourB &&
+          colourC == other.colourC &&
+          bump == other.bump &&
+          shine == other.shine;
 }
 
 /// The scene's world as the Properties panel shows it: the background

@@ -9,6 +9,8 @@ pub mod weight_stroke;
 pub mod export;
 pub mod texture;
 pub mod guides;
+pub mod pattern;
+pub mod pattern_extra;
 use crate::animation::channels::{Channels, Interpolation, Property, Value};
 use crate::rig::Skeleton;
 use crate::rig::skinning::VertexWeights;
@@ -2728,6 +2730,34 @@ pub fn set_active_object_pictures(
     let index = scene.active_object;
     scene.set_object_pictures_with_budget(index, pictures, colour, maps, texture::MAX_TOTAL_BYTES)?;
     Ok(index)
+}
+
+
+/// Sets the colour tint, the roughness and the metalness of the active mesh
+/// WITHOUT saving an undo step of its own: call it right after a picture set went
+/// on (see `set_active_object_pictures`), so that one undo takes both back. A
+/// generated texture needs a white tint (the picture has the colour), a roughness
+/// of 1 (the roughness map has the finish) and no metal. Returns the object's
+/// index, or None for a locked object or one that is not a mesh.
+pub fn set_active_object_finish(
+    base_color: [f32; 3],
+    roughness: f32,
+    metalness: f32,
+) -> Option<usize> {
+    let mut guard = PROJECT.lock().unwrap();
+    let scene_index = guard.active_scene;
+    let scene = guard.scenes.get_mut(scene_index)?;
+    let index = scene.active_object;
+    let object = scene.objects.get_mut(index)?;
+    if object.locked || object.kind != ObjectKind::Mesh {
+        return None;
+    }
+    let mut look = object.material;
+    look.base_color = base_color;
+    look.roughness = roughness;
+    look.metalness = metalness;
+    object.material = look.clamped();
+    Some(index)
 }
 
 /// Adds a rigged character to the active scene (see

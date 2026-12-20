@@ -80,6 +80,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   SurfaceSpot dco_decode_box_autoadd_surface_spot(dynamic raw);
 
   @protected
+  TextureRecipe dco_decode_box_autoadd_texture_recipe(dynamic raw);
+
+  @protected
   BigInt dco_decode_box_autoadd_usize(dynamic raw);
 
   @protected
@@ -257,6 +260,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   SurfaceSpot dco_decode_surface_spot(dynamic raw);
 
   @protected
+  TextureRecipe dco_decode_texture_recipe(dynamic raw);
+
+  @protected
   int dco_decode_u_32(dynamic raw);
 
   @protected
@@ -348,6 +354,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   SurfaceSpot sse_decode_box_autoadd_surface_spot(SseDeserializer deserializer);
+
+  @protected
+  TextureRecipe sse_decode_box_autoadd_texture_recipe(
+    SseDeserializer deserializer,
+  );
 
   @protected
   BigInt sse_decode_box_autoadd_usize(SseDeserializer deserializer);
@@ -563,6 +574,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   SurfaceSpot sse_decode_surface_spot(SseDeserializer deserializer);
 
   @protected
+  TextureRecipe sse_decode_texture_recipe(SseDeserializer deserializer);
+
+  @protected
   int sse_decode_u_32(SseDeserializer deserializer);
 
   @protected
@@ -671,6 +685,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   void sse_encode_box_autoadd_surface_spot(
     SurfaceSpot self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_box_autoadd_texture_recipe(
+    TextureRecipe self,
     SseSerializer serializer,
   );
 
@@ -941,6 +961,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   void sse_encode_surface_spot(SurfaceSpot self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_texture_recipe(TextureRecipe self, SseSerializer serializer);
 
   @protected
   void sse_encode_u_32(int self, SseSerializer serializer);

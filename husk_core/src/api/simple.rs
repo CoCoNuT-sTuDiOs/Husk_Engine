@@ -1794,6 +1794,147 @@ pub fn set_active_object_map_values(normal_strength: f32, emission_strength: f32
     true
 }
 
+/// A pattern made inside Husk, as the Generate texture dialog sets it: which one
+/// ("checker", "brick", "tiles", "noise", "marble" or "wood"), how big the picture
+/// is (512, 1024 or 2048), and settings that each pattern uses as far as they fit
+/// it. Colours are screen colours, 0 to 1. `bump` is how deep the grooves look and
+/// `shine` how glossy the surface is, both 0 to 1.
+pub struct TextureRecipe {
+    pub pattern: String,
+    pub size: u32,
+    pub count: u32,
+    pub mortar: f32,
+    pub smooth: f32,
+    pub bias: f32,
+    pub distortion: f32,
+    pub detail: f32,
+    pub roughness: f32,
+    pub seed: u32,
+    pub colour_a: (f32, f32, f32),
+    pub colour_b: (f32, f32, f32),
+    pub colour_c: (f32, f32, f32),
+    pub bump: f32,
+    pub shine: f32,
+}
+
+fn recipe_from_api(recipe: &TextureRecipe) -> crate::scene::pattern::Recipe {
+    crate::scene::pattern::Recipe {
+        pattern: recipe.pattern.clone(),
+        size: recipe.size,
+        count: recipe.count,
+        mortar: recipe.mortar,
+        smooth: recipe.smooth,
+        bias: recipe.bias,
+        distortion: recipe.distortion,
+        detail: recipe.detail,
+        roughness: recipe.roughness,
+        seed: recipe.seed,
+        colour_a: [recipe.colour_a.0, recipe.colour_a.1, recipe.colour_a.2],
+        colour_b: [recipe.colour_b.0, recipe.colour_b.1, recipe.colour_b.2],
+        colour_c: [recipe.colour_c.0, recipe.colour_c.1, recipe.colour_c.2],
+        bump: recipe.bump,
+        shine: recipe.shine,
+    }
+}
+
+fn recipe_to_api(recipe: crate::scene::pattern::Recipe) -> TextureRecipe {
+    TextureRecipe {
+        pattern: recipe.pattern,
+        size: recipe.size,
+        count: recipe.count,
+        mortar: recipe.mortar,
+        smooth: recipe.smooth,
+        bias: recipe.bias,
+        distortion: recipe.distortion,
+        detail: recipe.detail,
+        roughness: recipe.roughness,
+        seed: recipe.seed,
+        colour_a: (recipe.colour_a[0], recipe.colour_a[1], recipe.colour_a[2]),
+        colour_b: (recipe.colour_b[0], recipe.colour_b[1], recipe.colour_b[2]),
+        colour_c: (recipe.colour_c[0], recipe.colour_c[1], recipe.colour_c[2]),
+        bump: recipe.bump,
+        shine: recipe.shine,
+    }
+}
+
+/// The patterns Husk can make, in the order the dialog lists them.
+#[flutter_rust_bridge::frb(sync)]
+pub fn texture_pattern_names() -> Vec<String> {
+    crate::scene::pattern::PATTERN_NAMES
+        .iter()
+        .map(|name| name.to_string())
+        .collect()
+}
+
+/// A good starting recipe for a pattern (a checker for a name Husk does not know).
+#[flutter_rust_bridge::frb(sync)]
+pub fn texture_default_recipe(pattern: String) -> TextureRecipe {
+    let recipe = crate::scene::pattern::Recipe::default_for(&pattern)
+        .or_else(|| crate::scene::pattern::Recipe::default_for("checker"))
+        .expect("the checker always has a recipe");
+    recipe_to_api(recipe)
+}
+
+/// A small picture (128 x 128 pixels, RGBA) of the recipe's colour, for the dialog's
+/// preview. Empty for a recipe that cannot be made.
+#[flutter_rust_bridge::frb(sync)]
+pub fn texture_preview(recipe: TextureRecipe) -> Vec<u8> {
+    let recipe = recipe_from_api(&recipe);
+    let Ok(pattern) = recipe.pattern() else {
+        return Vec::new();
+    };
+    match crate::scene::pattern::bake(&pattern, 128) {
+        Ok(baked) => baked.colour,
+        Err(_) => Vec::new(),
+    }
+}
+
+/// Makes the pattern and puts it on the active mesh as one undo step: the colour,
+/// a normal map from the pattern's height, roughness and occlusion (the extra maps
+/// the object had go). The tint becomes white and the finish comes from the maps.
+/// Nothing changes, and the reason is given, for a size outside 16 to 2048, a pattern
+/// Husk does not know, a locked object or one that is not a mesh, or pictures that do
+/// not fit in memory. Returns (true, summary) or (false, reason).
+#[flutter_rust_bridge::frb(sync)]
+pub fn generate_texture_on_active_object(recipe: TextureRecipe) -> (bool, String) {
+    let recipe = recipe_from_api(&recipe);
+    let pattern = match recipe.pattern() {
+        Ok(pattern) => pattern,
+        Err(reason) => return (false, reason),
+    };
+    let name = recipe.pattern.clone();
+    let set = match crate::scene::pattern::bake_set(&pattern, recipe.size, recipe.surface(), &name)
+    {
+        Ok(set) => set,
+        Err(reason) => return (false, reason),
+    };
+    let pictures: Vec<std::sync::Arc<crate::scene::texture::ImageData>> = vec![
+        std::sync::Arc::new(set.colour),
+        std::sync::Arc::new(set.normal),
+        std::sync::Arc::new(set.roughness),
+        std::sync::Arc::new(set.occlusion),
+    ];
+    let maps = vec![
+        (crate::scene::material::MapKind::Normal, 1),
+        (crate::scene::material::MapKind::Roughness, 2),
+        (crate::scene::material::MapKind::Occlusion, 3),
+    ];
+    match crate::scene::set_active_object_pictures(pictures, Some(0), maps) {
+        Ok(_) => {
+            crate::scene::set_active_object_finish([1.0, 1.0, 1.0], 1.0, 0.0);
+            rebuild_renderer_from_scene();
+            (
+                true,
+                format!(
+                    "Made {name}, {} x {} pixels: colour, normal, roughness and occlusion",
+                    recipe.size, recipe.size
+                ),
+            )
+        }
+        Err(reason) => (false, reason),
+    }
+}
+
 /// One line of the measuring guide, in the scene. `kind` is "gap" (the free space
 /// between two things), "equal" (a gap as wide as another gap in the scene) or
 /// "align" (two things lined up).

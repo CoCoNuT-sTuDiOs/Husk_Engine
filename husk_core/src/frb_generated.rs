@@ -39,7 +39,7 @@ flutter_rust_bridge::frb_generated_boilerplate!(
     default_rust_auto_opaque = RustAutoOpaqueMoi,
 );
 pub(crate) const FLUTTER_RUST_BRIDGE_CODEGEN_VERSION: &str = "2.13.0";
-pub(crate) const FLUTTER_RUST_BRIDGE_CODEGEN_CONTENT_HASH: i32 = -689339787;
+pub(crate) const FLUTTER_RUST_BRIDGE_CODEGEN_CONTENT_HASH: i32 = 1661692108;
 
 // Section: executor
 
@@ -1579,6 +1579,38 @@ fn wire__crate__api__simple__frame_selected_impl(
             deserializer.end();
             transform_result_sse::<_, ()>((move || {
                 let output_ok = Ok::<_, ()>(crate::api::simple::frame_selected())?;
+                std::result::Result::Ok(output_ok)
+            })())
+        },
+    )
+}
+fn wire__crate__api__simple__generate_texture_on_active_object_impl(
+    ptr_: flutter_rust_bridge::for_generated::PlatformGeneralizedUint8ListPtr,
+    rust_vec_len_: i32,
+    data_len_: i32,
+) -> flutter_rust_bridge::for_generated::WireSyncRust2DartSse {
+    FLUTTER_RUST_BRIDGE_HANDLER.wrap_sync::<flutter_rust_bridge::for_generated::SseCodec, _>(
+        flutter_rust_bridge::for_generated::TaskInfo {
+            debug_name: "generate_texture_on_active_object",
+            port: None,
+            mode: flutter_rust_bridge::for_generated::FfiCallMode::Sync,
+        },
+        move || {
+            let message = unsafe {
+                flutter_rust_bridge::for_generated::Dart2RustMessageSse::from_wire(
+                    ptr_,
+                    rust_vec_len_,
+                    data_len_,
+                )
+            };
+            let mut deserializer =
+                flutter_rust_bridge::for_generated::SseDeserializer::new(message);
+            let api_recipe = <crate::api::simple::TextureRecipe>::sse_decode(&mut deserializer);
+            deserializer.end();
+            transform_result_sse::<_, ()>((move || {
+                let output_ok = Ok::<_, ()>(
+                    crate::api::simple::generate_texture_on_active_object(api_recipe),
+                )?;
                 std::result::Result::Ok(output_ok)
             })())
         },
@@ -4277,6 +4309,96 @@ fn wire__crate__api__simple__symmetrize_bone_impl(
         },
     )
 }
+fn wire__crate__api__simple__texture_default_recipe_impl(
+    ptr_: flutter_rust_bridge::for_generated::PlatformGeneralizedUint8ListPtr,
+    rust_vec_len_: i32,
+    data_len_: i32,
+) -> flutter_rust_bridge::for_generated::WireSyncRust2DartSse {
+    FLUTTER_RUST_BRIDGE_HANDLER.wrap_sync::<flutter_rust_bridge::for_generated::SseCodec, _>(
+        flutter_rust_bridge::for_generated::TaskInfo {
+            debug_name: "texture_default_recipe",
+            port: None,
+            mode: flutter_rust_bridge::for_generated::FfiCallMode::Sync,
+        },
+        move || {
+            let message = unsafe {
+                flutter_rust_bridge::for_generated::Dart2RustMessageSse::from_wire(
+                    ptr_,
+                    rust_vec_len_,
+                    data_len_,
+                )
+            };
+            let mut deserializer =
+                flutter_rust_bridge::for_generated::SseDeserializer::new(message);
+            let api_pattern = <String>::sse_decode(&mut deserializer);
+            deserializer.end();
+            transform_result_sse::<_, ()>((move || {
+                let output_ok =
+                    Ok::<_, ()>(crate::api::simple::texture_default_recipe(api_pattern))?;
+                std::result::Result::Ok(output_ok)
+            })())
+        },
+    )
+}
+fn wire__crate__api__simple__texture_pattern_names_impl(
+    ptr_: flutter_rust_bridge::for_generated::PlatformGeneralizedUint8ListPtr,
+    rust_vec_len_: i32,
+    data_len_: i32,
+) -> flutter_rust_bridge::for_generated::WireSyncRust2DartSse {
+    FLUTTER_RUST_BRIDGE_HANDLER.wrap_sync::<flutter_rust_bridge::for_generated::SseCodec, _>(
+        flutter_rust_bridge::for_generated::TaskInfo {
+            debug_name: "texture_pattern_names",
+            port: None,
+            mode: flutter_rust_bridge::for_generated::FfiCallMode::Sync,
+        },
+        move || {
+            let message = unsafe {
+                flutter_rust_bridge::for_generated::Dart2RustMessageSse::from_wire(
+                    ptr_,
+                    rust_vec_len_,
+                    data_len_,
+                )
+            };
+            let mut deserializer =
+                flutter_rust_bridge::for_generated::SseDeserializer::new(message);
+            deserializer.end();
+            transform_result_sse::<_, ()>((move || {
+                let output_ok = Ok::<_, ()>(crate::api::simple::texture_pattern_names())?;
+                std::result::Result::Ok(output_ok)
+            })())
+        },
+    )
+}
+fn wire__crate__api__simple__texture_preview_impl(
+    ptr_: flutter_rust_bridge::for_generated::PlatformGeneralizedUint8ListPtr,
+    rust_vec_len_: i32,
+    data_len_: i32,
+) -> flutter_rust_bridge::for_generated::WireSyncRust2DartSse {
+    FLUTTER_RUST_BRIDGE_HANDLER.wrap_sync::<flutter_rust_bridge::for_generated::SseCodec, _>(
+        flutter_rust_bridge::for_generated::TaskInfo {
+            debug_name: "texture_preview",
+            port: None,
+            mode: flutter_rust_bridge::for_generated::FfiCallMode::Sync,
+        },
+        move || {
+            let message = unsafe {
+                flutter_rust_bridge::for_generated::Dart2RustMessageSse::from_wire(
+                    ptr_,
+                    rust_vec_len_,
+                    data_len_,
+                )
+            };
+            let mut deserializer =
+                flutter_rust_bridge::for_generated::SseDeserializer::new(message);
+            let api_recipe = <crate::api::simple::TextureRecipe>::sse_decode(&mut deserializer);
+            deserializer.end();
+            transform_result_sse::<_, ()>((move || {
+                let output_ok = Ok::<_, ()>(crate::api::simple::texture_preview(api_recipe))?;
+                std::result::Result::Ok(output_ok)
+            })())
+        },
+    )
+}
 fn wire__crate__api__simple__toggle_orthographic_impl(
     ptr_: flutter_rust_bridge::for_generated::PlatformGeneralizedUint8ListPtr,
     rust_vec_len_: i32,
@@ -5305,6 +5427,44 @@ impl SseDecode for crate::api::simple::SurfaceSpot {
     }
 }
 
+impl SseDecode for crate::api::simple::TextureRecipe {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
+        let mut var_pattern = <String>::sse_decode(deserializer);
+        let mut var_size = <u32>::sse_decode(deserializer);
+        let mut var_count = <u32>::sse_decode(deserializer);
+        let mut var_mortar = <f32>::sse_decode(deserializer);
+        let mut var_smooth = <f32>::sse_decode(deserializer);
+        let mut var_bias = <f32>::sse_decode(deserializer);
+        let mut var_distortion = <f32>::sse_decode(deserializer);
+        let mut var_detail = <f32>::sse_decode(deserializer);
+        let mut var_roughness = <f32>::sse_decode(deserializer);
+        let mut var_seed = <u32>::sse_decode(deserializer);
+        let mut var_colourA = <(f32, f32, f32)>::sse_decode(deserializer);
+        let mut var_colourB = <(f32, f32, f32)>::sse_decode(deserializer);
+        let mut var_colourC = <(f32, f32, f32)>::sse_decode(deserializer);
+        let mut var_bump = <f32>::sse_decode(deserializer);
+        let mut var_shine = <f32>::sse_decode(deserializer);
+        return crate::api::simple::TextureRecipe {
+            pattern: var_pattern,
+            size: var_size,
+            count: var_count,
+            mortar: var_mortar,
+            smooth: var_smooth,
+            bias: var_bias,
+            distortion: var_distortion,
+            detail: var_detail,
+            roughness: var_roughness,
+            seed: var_seed,
+            colour_a: var_colourA,
+            colour_b: var_colourB,
+            colour_c: var_colourC,
+            bump: var_bump,
+            shine: var_shine,
+        };
+    }
+}
+
 impl SseDecode for u32 {
     // Codec=Sse (Serialization based), see doc to use other codecs
     fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
@@ -5378,8 +5538,8 @@ fn pde_ffi_dispatcher_primary_impl(
 ) {
     // Codec=Pde (Serialization + dispatch), see doc to use other codecs
     match func_id {
-        67 => wire__crate__api__simple__init_app_impl(port, ptr, rust_vec_len, data_len),
-        134 => wire__crate__api__simple__shape_preview_impl(port, ptr, rust_vec_len, data_len),
+        68 => wire__crate__api__simple__init_app_impl(port, ptr, rust_vec_len, data_len),
+        135 => wire__crate__api__simple__shape_preview_impl(port, ptr, rust_vec_len, data_len),
         _ => unreachable!(),
     }
 }
@@ -5443,115 +5603,123 @@ fn pde_ffi_dispatcher_sync_impl(
         49 => wire__crate__api__simple__extrude_joint_impl(ptr, rust_vec_len, data_len),
         50 => wire__crate__api__simple__frame_all_impl(ptr, rust_vec_len, data_len),
         51 => wire__crate__api__simple__frame_selected_impl(ptr, rust_vec_len, data_len),
-        52 => wire__crate__api__simple__get_vertex_dominant_bone_impl(ptr, rust_vec_len, data_len),
-        53 => wire__crate__api__simple__gizmo_axis_ends_impl(ptr, rust_vec_len, data_len),
-        54 => wire__crate__api__simple__gizmo_ring_impl(ptr, rust_vec_len, data_len),
-        55 => wire__crate__api__simple__grab_begin_impl(ptr, rust_vec_len, data_len),
-        56 => wire__crate__api__simple__grab_cancel_impl(ptr, rust_vec_len, data_len),
-        57 => wire__crate__api__simple__greet_impl(ptr, rust_vec_len, data_len),
-        58 => wire__crate__api__simple__has_unsaved_changes_impl(ptr, rust_vec_len, data_len),
-        59 => wire__crate__api__simple__home_delete_project_impl(ptr, rust_vec_len, data_len),
-        60 => wire__crate__api__simple__home_forget_project_impl(ptr, rust_vec_len, data_len),
-        61 => wire__crate__api__simple__home_new_project_path_impl(ptr, rust_vec_len, data_len),
-        62 => wire__crate__api__simple__home_project_limit_impl(ptr, rust_vec_len, data_len),
-        63 => wire__crate__api__simple__home_projects_impl(ptr, rust_vec_len, data_len),
-        64 => wire__crate__api__simple__home_recent_projects_impl(ptr, rust_vec_len, data_len),
-        65 => wire__crate__api__simple__home_remember_project_impl(ptr, rust_vec_len, data_len),
-        66 => wire__crate__api__simple__import_glb_impl(ptr, rust_vec_len, data_len),
-        68 => wire__crate__api__simple__joint_screen_positions_impl(ptr, rust_vec_len, data_len),
-        69 => wire__crate__api__simple__keyframe_times_impl(ptr, rust_vec_len, data_len),
-        70 => wire__crate__api__simple__load_scene_impl(ptr, rust_vec_len, data_len),
-        71 => wire__crate__api__simple__lock_all_except_active_impl(ptr, rust_vec_len, data_len),
-        72 => wire__crate__api__simple__mark_scene_unsaved_impl(ptr, rust_vec_len, data_len),
-        73 => wire__crate__api__simple__move_character_impl(ptr, rust_vec_len, data_len),
-        74 => wire__crate__api__simple__move_guides_impl(ptr, rust_vec_len, data_len),
-        75 => wire__crate__api__simple__move_joint_to_cursor_impl(ptr, rust_vec_len, data_len),
-        76 => wire__crate__api__simple__new_scene_impl(ptr, rust_vec_len, data_len),
-        77 => wire__crate__api__simple__object_bone_parents_impl(ptr, rust_vec_len, data_len),
-        78 => wire__crate__api__simple__object_kinds_impl(ptr, rust_vec_len, data_len),
-        79 => wire__crate__api__simple__object_locks_impl(ptr, rust_vec_len, data_len),
-        80 => wire__crate__api__simple__object_parents_impl(ptr, rust_vec_len, data_len),
-        81 => wire__crate__api__simple__object_skins_impl(ptr, rust_vec_len, data_len),
-        82 => wire__crate__api__simple__orbit_camera_impl(ptr, rust_vec_len, data_len),
-        83 => wire__crate__api__simple__output_settings_impl(ptr, rust_vec_len, data_len),
-        84 => wire__crate__api__simple__pan_camera_impl(ptr, rust_vec_len, data_len),
-        85 => wire__crate__api__simple__paste_object_impl(ptr, rust_vec_len, data_len),
-        86 => wire__crate__api__simple__pick_impl(ptr, rust_vec_len, data_len),
-        87 => wire__crate__api__simple__place_bone_impl(ptr, rust_vec_len, data_len),
-        88 => wire__crate__api__simple__point_inside_active_impl(ptr, rust_vec_len, data_len),
-        89 => wire__crate__api__simple__point_on_surface_active_impl(ptr, rust_vec_len, data_len),
-        90 => wire__crate__api__simple__preserve_volume_impl(ptr, rust_vec_len, data_len),
-        91 => wire__crate__api__simple__recovery_info_impl(ptr, rust_vec_len, data_len),
-        92 => wire__crate__api__simple__redo_edit_impl(ptr, rust_vec_len, data_len),
-        93 => wire__crate__api__simple__refresh_models_impl(ptr, rust_vec_len, data_len),
-        94 => wire__crate__api__simple__remove_active_object_impl(ptr, rust_vec_len, data_len),
-        95 => wire__crate__api__simple__rename_bone_impl(ptr, rust_vec_len, data_len),
-        96 => wire__crate__api__simple__repeat_period_impl(ptr, rust_vec_len, data_len),
-        97 => wire__crate__api__simple__reset_pose_impl(ptr, rust_vec_len, data_len),
-        98 => wire__crate__api__simple__reset_skeleton_impl(ptr, rust_vec_len, data_len),
-        99 => wire__crate__api__simple__ring_drag_angle_impl(ptr, rust_vec_len, data_len),
-        100 => wire__crate__api__simple__roll_bone_impl(ptr, rust_vec_len, data_len),
-        101 => wire__crate__api__simple__rotate_bone_impl(ptr, rust_vec_len, data_len),
-        102 => wire__crate__api__simple__rotated_euler_degrees_impl(ptr, rust_vec_len, data_len),
-        103 => wire__crate__api__simple__save_scene_impl(ptr, rust_vec_len, data_len),
-        104 => wire__crate__api__simple__scene_objects_impl(ptr, rust_vec_len, data_len),
-        105 => wire__crate__api__simple__seek_to_time_impl(ptr, rust_vec_len, data_len),
-        106 => wire__crate__api__simple__select_object_impl(ptr, rust_vec_len, data_len),
-        107 => wire__crate__api__simple__select_object_at_impl(ptr, rust_vec_len, data_len),
-        108 => wire__crate__api__simple__set_active_camera_fov_impl(ptr, rust_vec_len, data_len),
-        109 => wire__crate__api__simple__set_active_light_impl(ptr, rust_vec_len, data_len),
-        110 => wire__crate__api__simple__set_active_object_image_impl(ptr, rust_vec_len, data_len),
-        111 => wire__crate__api__simple__set_active_object_map_impl(ptr, rust_vec_len, data_len),
-        112 => {
-            wire__crate__api__simple__set_active_object_map_values_impl(ptr, rust_vec_len, data_len)
-        }
-        113 => {
-            wire__crate__api__simple__set_active_object_material_impl(ptr, rust_vec_len, data_len)
-        }
-        114 => {
-            wire__crate__api__simple__set_active_object_pbr_folder_impl(ptr, rust_vec_len, data_len)
-        }
-        115 => wire__crate__api__simple__set_active_object_texture_mapping_impl(
+        52 => wire__crate__api__simple__generate_texture_on_active_object_impl(
             ptr,
             rust_vec_len,
             data_len,
         ),
-        116 => {
+        53 => wire__crate__api__simple__get_vertex_dominant_bone_impl(ptr, rust_vec_len, data_len),
+        54 => wire__crate__api__simple__gizmo_axis_ends_impl(ptr, rust_vec_len, data_len),
+        55 => wire__crate__api__simple__gizmo_ring_impl(ptr, rust_vec_len, data_len),
+        56 => wire__crate__api__simple__grab_begin_impl(ptr, rust_vec_len, data_len),
+        57 => wire__crate__api__simple__grab_cancel_impl(ptr, rust_vec_len, data_len),
+        58 => wire__crate__api__simple__greet_impl(ptr, rust_vec_len, data_len),
+        59 => wire__crate__api__simple__has_unsaved_changes_impl(ptr, rust_vec_len, data_len),
+        60 => wire__crate__api__simple__home_delete_project_impl(ptr, rust_vec_len, data_len),
+        61 => wire__crate__api__simple__home_forget_project_impl(ptr, rust_vec_len, data_len),
+        62 => wire__crate__api__simple__home_new_project_path_impl(ptr, rust_vec_len, data_len),
+        63 => wire__crate__api__simple__home_project_limit_impl(ptr, rust_vec_len, data_len),
+        64 => wire__crate__api__simple__home_projects_impl(ptr, rust_vec_len, data_len),
+        65 => wire__crate__api__simple__home_recent_projects_impl(ptr, rust_vec_len, data_len),
+        66 => wire__crate__api__simple__home_remember_project_impl(ptr, rust_vec_len, data_len),
+        67 => wire__crate__api__simple__import_glb_impl(ptr, rust_vec_len, data_len),
+        69 => wire__crate__api__simple__joint_screen_positions_impl(ptr, rust_vec_len, data_len),
+        70 => wire__crate__api__simple__keyframe_times_impl(ptr, rust_vec_len, data_len),
+        71 => wire__crate__api__simple__load_scene_impl(ptr, rust_vec_len, data_len),
+        72 => wire__crate__api__simple__lock_all_except_active_impl(ptr, rust_vec_len, data_len),
+        73 => wire__crate__api__simple__mark_scene_unsaved_impl(ptr, rust_vec_len, data_len),
+        74 => wire__crate__api__simple__move_character_impl(ptr, rust_vec_len, data_len),
+        75 => wire__crate__api__simple__move_guides_impl(ptr, rust_vec_len, data_len),
+        76 => wire__crate__api__simple__move_joint_to_cursor_impl(ptr, rust_vec_len, data_len),
+        77 => wire__crate__api__simple__new_scene_impl(ptr, rust_vec_len, data_len),
+        78 => wire__crate__api__simple__object_bone_parents_impl(ptr, rust_vec_len, data_len),
+        79 => wire__crate__api__simple__object_kinds_impl(ptr, rust_vec_len, data_len),
+        80 => wire__crate__api__simple__object_locks_impl(ptr, rust_vec_len, data_len),
+        81 => wire__crate__api__simple__object_parents_impl(ptr, rust_vec_len, data_len),
+        82 => wire__crate__api__simple__object_skins_impl(ptr, rust_vec_len, data_len),
+        83 => wire__crate__api__simple__orbit_camera_impl(ptr, rust_vec_len, data_len),
+        84 => wire__crate__api__simple__output_settings_impl(ptr, rust_vec_len, data_len),
+        85 => wire__crate__api__simple__pan_camera_impl(ptr, rust_vec_len, data_len),
+        86 => wire__crate__api__simple__paste_object_impl(ptr, rust_vec_len, data_len),
+        87 => wire__crate__api__simple__pick_impl(ptr, rust_vec_len, data_len),
+        88 => wire__crate__api__simple__place_bone_impl(ptr, rust_vec_len, data_len),
+        89 => wire__crate__api__simple__point_inside_active_impl(ptr, rust_vec_len, data_len),
+        90 => wire__crate__api__simple__point_on_surface_active_impl(ptr, rust_vec_len, data_len),
+        91 => wire__crate__api__simple__preserve_volume_impl(ptr, rust_vec_len, data_len),
+        92 => wire__crate__api__simple__recovery_info_impl(ptr, rust_vec_len, data_len),
+        93 => wire__crate__api__simple__redo_edit_impl(ptr, rust_vec_len, data_len),
+        94 => wire__crate__api__simple__refresh_models_impl(ptr, rust_vec_len, data_len),
+        95 => wire__crate__api__simple__remove_active_object_impl(ptr, rust_vec_len, data_len),
+        96 => wire__crate__api__simple__rename_bone_impl(ptr, rust_vec_len, data_len),
+        97 => wire__crate__api__simple__repeat_period_impl(ptr, rust_vec_len, data_len),
+        98 => wire__crate__api__simple__reset_pose_impl(ptr, rust_vec_len, data_len),
+        99 => wire__crate__api__simple__reset_skeleton_impl(ptr, rust_vec_len, data_len),
+        100 => wire__crate__api__simple__ring_drag_angle_impl(ptr, rust_vec_len, data_len),
+        101 => wire__crate__api__simple__roll_bone_impl(ptr, rust_vec_len, data_len),
+        102 => wire__crate__api__simple__rotate_bone_impl(ptr, rust_vec_len, data_len),
+        103 => wire__crate__api__simple__rotated_euler_degrees_impl(ptr, rust_vec_len, data_len),
+        104 => wire__crate__api__simple__save_scene_impl(ptr, rust_vec_len, data_len),
+        105 => wire__crate__api__simple__scene_objects_impl(ptr, rust_vec_len, data_len),
+        106 => wire__crate__api__simple__seek_to_time_impl(ptr, rust_vec_len, data_len),
+        107 => wire__crate__api__simple__select_object_impl(ptr, rust_vec_len, data_len),
+        108 => wire__crate__api__simple__select_object_at_impl(ptr, rust_vec_len, data_len),
+        109 => wire__crate__api__simple__set_active_camera_fov_impl(ptr, rust_vec_len, data_len),
+        110 => wire__crate__api__simple__set_active_light_impl(ptr, rust_vec_len, data_len),
+        111 => wire__crate__api__simple__set_active_object_image_impl(ptr, rust_vec_len, data_len),
+        112 => wire__crate__api__simple__set_active_object_map_impl(ptr, rust_vec_len, data_len),
+        113 => {
+            wire__crate__api__simple__set_active_object_map_values_impl(ptr, rust_vec_len, data_len)
+        }
+        114 => {
+            wire__crate__api__simple__set_active_object_material_impl(ptr, rust_vec_len, data_len)
+        }
+        115 => {
+            wire__crate__api__simple__set_active_object_pbr_folder_impl(ptr, rust_vec_len, data_len)
+        }
+        116 => wire__crate__api__simple__set_active_object_texture_mapping_impl(
+            ptr,
+            rust_vec_len,
+            data_len,
+        ),
+        117 => {
             wire__crate__api__simple__set_active_object_transform_impl(ptr, rust_vec_len, data_len)
         }
-        117 => wire__crate__api__simple__set_bone_limit_impl(ptr, rust_vec_len, data_len),
-        118 => wire__crate__api__simple__set_camera_view_impl(ptr, rust_vec_len, data_len),
-        119 => wire__crate__api__simple__set_mode_impl(ptr, rust_vec_len, data_len),
-        120 => wire__crate__api__simple__set_object_bone_parent_impl(ptr, rust_vec_len, data_len),
-        121 => wire__crate__api__simple__set_object_locked_impl(ptr, rust_vec_len, data_len),
-        122 => wire__crate__api__simple__set_object_parent_impl(ptr, rust_vec_len, data_len),
-        123 => wire__crate__api__simple__set_output_settings_impl(ptr, rust_vec_len, data_len),
-        124 => wire__crate__api__simple__set_preserve_volume_impl(ptr, rust_vec_len, data_len),
-        125 => wire__crate__api__simple__set_render_quality_impl(ptr, rust_vec_len, data_len),
-        126 => wire__crate__api__simple__set_repeat_end_impl(ptr, rust_vec_len, data_len),
-        127 => wire__crate__api__simple__set_standard_view_impl(ptr, rust_vec_len, data_len),
-        128 => wire__crate__api__simple__set_travel_speed_impl(ptr, rust_vec_len, data_len),
-        129 => wire__crate__api__simple__set_uv_checker_impl(ptr, rust_vec_len, data_len),
-        130 => wire__crate__api__simple__set_vertex_weight_impl(ptr, rust_vec_len, data_len),
-        131 => wire__crate__api__simple__set_weight_view_impl(ptr, rust_vec_len, data_len),
-        132 => wire__crate__api__simple__set_world_settings_impl(ptr, rust_vec_len, data_len),
-        133 => wire__crate__api__simple__shape_names_impl(ptr, rust_vec_len, data_len),
-        135 => wire__crate__api__simple__snap_active_to_surface_impl(ptr, rust_vec_len, data_len),
-        136 => wire__crate__api__simple__surface_under_cursor_impl(ptr, rust_vec_len, data_len),
-        137 => wire__crate__api__simple__symmetrize_bone_impl(ptr, rust_vec_len, data_len),
-        138 => wire__crate__api__simple__toggle_orthographic_impl(ptr, rust_vec_len, data_len),
-        139 => wire__crate__api__simple__travel_speed_impl(ptr, rust_vec_len, data_len),
-        140 => wire__crate__api__simple__unbind_object_skin_impl(ptr, rust_vec_len, data_len),
-        141 => wire__crate__api__simple__undo_edit_impl(ptr, rust_vec_len, data_len),
-        142 => wire__crate__api__simple__undo_last_bone_impl(ptr, rust_vec_len, data_len),
-        143 => wire__crate__api__simple__unlock_all_objects_impl(ptr, rust_vec_len, data_len),
-        144 => wire__crate__api__simple__uv_checker_impl(ptr, rust_vec_len, data_len),
-        145 => wire__crate__api__simple__view_fill_scale_impl(ptr, rust_vec_len, data_len),
-        146 => wire__crate__api__simple__weight_paint_begin_impl(ptr, rust_vec_len, data_len),
-        147 => wire__crate__api__simple__weight_paint_end_impl(ptr, rust_vec_len, data_len),
-        148 => wire__crate__api__simple__weight_paint_step_impl(ptr, rust_vec_len, data_len),
-        149 => wire__crate__api__simple__world_settings_impl(ptr, rust_vec_len, data_len),
-        150 => wire__crate__api__simple__zoom_camera_impl(ptr, rust_vec_len, data_len),
+        118 => wire__crate__api__simple__set_bone_limit_impl(ptr, rust_vec_len, data_len),
+        119 => wire__crate__api__simple__set_camera_view_impl(ptr, rust_vec_len, data_len),
+        120 => wire__crate__api__simple__set_mode_impl(ptr, rust_vec_len, data_len),
+        121 => wire__crate__api__simple__set_object_bone_parent_impl(ptr, rust_vec_len, data_len),
+        122 => wire__crate__api__simple__set_object_locked_impl(ptr, rust_vec_len, data_len),
+        123 => wire__crate__api__simple__set_object_parent_impl(ptr, rust_vec_len, data_len),
+        124 => wire__crate__api__simple__set_output_settings_impl(ptr, rust_vec_len, data_len),
+        125 => wire__crate__api__simple__set_preserve_volume_impl(ptr, rust_vec_len, data_len),
+        126 => wire__crate__api__simple__set_render_quality_impl(ptr, rust_vec_len, data_len),
+        127 => wire__crate__api__simple__set_repeat_end_impl(ptr, rust_vec_len, data_len),
+        128 => wire__crate__api__simple__set_standard_view_impl(ptr, rust_vec_len, data_len),
+        129 => wire__crate__api__simple__set_travel_speed_impl(ptr, rust_vec_len, data_len),
+        130 => wire__crate__api__simple__set_uv_checker_impl(ptr, rust_vec_len, data_len),
+        131 => wire__crate__api__simple__set_vertex_weight_impl(ptr, rust_vec_len, data_len),
+        132 => wire__crate__api__simple__set_weight_view_impl(ptr, rust_vec_len, data_len),
+        133 => wire__crate__api__simple__set_world_settings_impl(ptr, rust_vec_len, data_len),
+        134 => wire__crate__api__simple__shape_names_impl(ptr, rust_vec_len, data_len),
+        136 => wire__crate__api__simple__snap_active_to_surface_impl(ptr, rust_vec_len, data_len),
+        137 => wire__crate__api__simple__surface_under_cursor_impl(ptr, rust_vec_len, data_len),
+        138 => wire__crate__api__simple__symmetrize_bone_impl(ptr, rust_vec_len, data_len),
+        139 => wire__crate__api__simple__texture_default_recipe_impl(ptr, rust_vec_len, data_len),
+        140 => wire__crate__api__simple__texture_pattern_names_impl(ptr, rust_vec_len, data_len),
+        141 => wire__crate__api__simple__texture_preview_impl(ptr, rust_vec_len, data_len),
+        142 => wire__crate__api__simple__toggle_orthographic_impl(ptr, rust_vec_len, data_len),
+        143 => wire__crate__api__simple__travel_speed_impl(ptr, rust_vec_len, data_len),
+        144 => wire__crate__api__simple__unbind_object_skin_impl(ptr, rust_vec_len, data_len),
+        145 => wire__crate__api__simple__undo_edit_impl(ptr, rust_vec_len, data_len),
+        146 => wire__crate__api__simple__undo_last_bone_impl(ptr, rust_vec_len, data_len),
+        147 => wire__crate__api__simple__unlock_all_objects_impl(ptr, rust_vec_len, data_len),
+        148 => wire__crate__api__simple__uv_checker_impl(ptr, rust_vec_len, data_len),
+        149 => wire__crate__api__simple__view_fill_scale_impl(ptr, rust_vec_len, data_len),
+        150 => wire__crate__api__simple__weight_paint_begin_impl(ptr, rust_vec_len, data_len),
+        151 => wire__crate__api__simple__weight_paint_end_impl(ptr, rust_vec_len, data_len),
+        152 => wire__crate__api__simple__weight_paint_step_impl(ptr, rust_vec_len, data_len),
+        153 => wire__crate__api__simple__world_settings_impl(ptr, rust_vec_len, data_len),
+        154 => wire__crate__api__simple__zoom_camera_impl(ptr, rust_vec_len, data_len),
         _ => unreachable!(),
     }
 }
@@ -5821,6 +5989,40 @@ impl flutter_rust_bridge::IntoIntoDart<crate::api::simple::SurfaceSpot>
     for crate::api::simple::SurfaceSpot
 {
     fn into_into_dart(self) -> crate::api::simple::SurfaceSpot {
+        self
+    }
+}
+// Codec=Dco (DartCObject based), see doc to use other codecs
+impl flutter_rust_bridge::IntoDart for crate::api::simple::TextureRecipe {
+    fn into_dart(self) -> flutter_rust_bridge::for_generated::DartAbi {
+        [
+            self.pattern.into_into_dart().into_dart(),
+            self.size.into_into_dart().into_dart(),
+            self.count.into_into_dart().into_dart(),
+            self.mortar.into_into_dart().into_dart(),
+            self.smooth.into_into_dart().into_dart(),
+            self.bias.into_into_dart().into_dart(),
+            self.distortion.into_into_dart().into_dart(),
+            self.detail.into_into_dart().into_dart(),
+            self.roughness.into_into_dart().into_dart(),
+            self.seed.into_into_dart().into_dart(),
+            self.colour_a.into_into_dart().into_dart(),
+            self.colour_b.into_into_dart().into_dart(),
+            self.colour_c.into_into_dart().into_dart(),
+            self.bump.into_into_dart().into_dart(),
+            self.shine.into_into_dart().into_dart(),
+        ]
+        .into_dart()
+    }
+}
+impl flutter_rust_bridge::for_generated::IntoDartExceptPrimitive
+    for crate::api::simple::TextureRecipe
+{
+}
+impl flutter_rust_bridge::IntoIntoDart<crate::api::simple::TextureRecipe>
+    for crate::api::simple::TextureRecipe
+{
+    fn into_into_dart(self) -> crate::api::simple::TextureRecipe {
         self
     }
 }
@@ -6346,6 +6548,27 @@ impl SseEncode for crate::api::simple::SurfaceSpot {
         <usize>::sse_encode(self.object, serializer);
         <(f32, f32, f32)>::sse_encode(self.position, serializer);
         <(f32, f32, f32)>::sse_encode(self.normal, serializer);
+    }
+}
+
+impl SseEncode for crate::api::simple::TextureRecipe {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
+        <String>::sse_encode(self.pattern, serializer);
+        <u32>::sse_encode(self.size, serializer);
+        <u32>::sse_encode(self.count, serializer);
+        <f32>::sse_encode(self.mortar, serializer);
+        <f32>::sse_encode(self.smooth, serializer);
+        <f32>::sse_encode(self.bias, serializer);
+        <f32>::sse_encode(self.distortion, serializer);
+        <f32>::sse_encode(self.detail, serializer);
+        <f32>::sse_encode(self.roughness, serializer);
+        <u32>::sse_encode(self.seed, serializer);
+        <(f32, f32, f32)>::sse_encode(self.colour_a, serializer);
+        <(f32, f32, f32)>::sse_encode(self.colour_b, serializer);
+        <(f32, f32, f32)>::sse_encode(self.colour_c, serializer);
+        <f32>::sse_encode(self.bump, serializer);
+        <f32>::sse_encode(self.shine, serializer);
     }
 }
 
