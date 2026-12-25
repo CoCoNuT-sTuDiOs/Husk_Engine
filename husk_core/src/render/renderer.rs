@@ -2987,6 +2987,80 @@ fn create_object_with_textures(
         Ok(())
     }
 
+    /// Writes the changed part of a picture being painted into the texture the
+    /// object at `index` wears, and into its smaller copies.
+    pub fn paint_image(
+        &self,
+        index: usize,
+        pixels: &[u8],
+        region: crate::scene::texture_paint::Region,
+    ) {
+        let Some(gpu) = self
+            .objects
+            .get(index)
+            .and_then(|object| object.image_id)
+            .and_then(|id| self.image_cache.get(&id))
+        else {
+            return;
+        };
+        let Some(source) = gpu.source.upgrade() else {
+            return;
+        };
+        let (width, height) = (source.width, source.height);
+        if pixels.len() != width as usize * height as usize * 4 {
+            return;
+        }
+        for level in 0..gpu.texture.mip_level_count() {
+            let level_width = (width >> level).max(1);
+            let level_height = (height >> level).max(1);
+            let x0 = (region.x >> level).min(level_width - 1);
+            let x1 = ((region.x + region.width - 1) >> level).min(level_width - 1);
+            let y0 = (region.y >> level).min(level_height - 1);
+            let y1 = ((region.y + region.height - 1) >> level).min(level_height - 1);
+            let block = 1u32 << level;
+            // At most 8 x 8 samples a block; the exact copy is made at the end.
+            let step = (block / 8).max(1) as usize;
+            let mut data = Vec::with_capacity(((x1 - x0 + 1) * (y1 - y0 + 1) * 4) as usize);
+            for y in y0..=y1 {
+                for x in x0..=x1 {
+                    let mut sum = [0u32; 4];
+                    let mut count = 0u32;
+                    for sy in (y * block..((y + 1) * block).min(height)).step_by(step) {
+                        for sx in (x * block..((x + 1) * block).min(width)).step_by(step) {
+                            let at = (sy as usize * width as usize + sx as usize) * 4;
+                            for k in 0..4 {
+                                sum[k] += pixels[at + k] as u32;
+                            }
+                            count += 1;
+                        }
+                    }
+                    for k in 0..4 {
+                        data.push((sum[k] / count.max(1)) as u8);
+                    }
+                }
+            }
+            self.queue.write_texture(
+                wgpu::ImageCopyTexture {
+                    texture: &gpu.texture,
+                    mip_level: level,
+                    origin: wgpu::Origin3d { x: x0, y: y0, z: 0 },
+                    aspect: wgpu::TextureAspect::All,
+                },
+                &data,
+                wgpu::ImageDataLayout {
+                    offset: 0,
+                    bytes_per_row: Some((x1 - x0 + 1) * 4),
+                    rows_per_image: Some(y1 - y0 + 1),
+                },
+                wgpu::Extent3d {
+                    width: x1 - x0 + 1,
+                    height: y1 - y0 + 1,
+                    depth_or_array_layers: 1,
+                },
+            );
+        }
+    }
+
     /// Draws every object with the UV checker instead of its look: a grid that
     /// follows the texture coordinates, redder towards the right of the image
     /// and greener towards the bottom, to see an unwrap at a glance.

@@ -31,7 +31,7 @@ class ViewportToolStrip extends StatelessWidget {
   }
 
   List<Widget> _options(BuildContext context, StudioController studio) {
-        if (studio.mode == 'weight_paint') {
+        if (studio.mode == 'weight_paint' || studio.mode == 'texture_paint') {
           return const <Widget>[];
     }
 if (studio.mode == 'edit' && studio.tool == StudioTool.select) {
@@ -172,7 +172,11 @@ if (studio.mode == 'edit' && studio.tool == StudioTool.select) {
                ModeMenu(actions: actions),
               const SizedBox(width: 14),
               Text(
-                studio.mode == 'weight_paint' ? 'Weight brush' : _toolName(studio.tool),
+                  studio.mode == 'weight_paint'
+                    ? 'Weight brush'
+                    : studio.mode == 'texture_paint'
+                        ? 'Paint brush'
+                        : _toolName(studio.tool),
                 style: const TextStyle(
                   fontSize: 12,
                   fontWeight: FontWeight.w500,

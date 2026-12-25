@@ -528,6 +528,11 @@ class _MaterialSection extends StatelessWidget {
           onChanged: (v) => change(metalness: v),
         ),
         const SizedBox(height: 10),
+           _UnwrapControls(
+          studio: studio,
+          actions: actions,
+        ),
+        const SizedBox(height: 10),
         _ImageControls(
           studio: studio,
           actions: actions,
@@ -536,6 +541,55 @@ class _MaterialSection extends StatelessWidget {
         _MapControls(
           studio: studio,
           actions: actions,
+        ),
+      ],
+    );
+  }
+}
+
+/// New texture coordinates for the whole object, and the checker to judge them.
+class _UnwrapControls extends StatelessWidget {
+  const _UnwrapControls({required this.studio, required this.actions});
+
+  final StudioController studio;
+  final StudioActions actions;
+
+  static const List<(String, String)> _methods = [
+    ('smart', 'Smart'),
+    ('box', 'Box'),
+    ('cylinder', 'Cylinder'),
+    ('sphere', 'Sphere'),
+    ('planar', 'Planar'),
+  ];
+
+  @override
+  Widget build(BuildContext context) {
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        const Text('UV unwrap', style: HuskText.readout),
+        const SizedBox(height: 6),
+        Wrap(
+          spacing: 6,
+          runSpacing: 6,
+          children: [
+            for (final (method, label) in _methods)
+              ElevatedButton(
+                onPressed: () => actions.unwrap(context, method),
+                child: Text(label),
+              ),
+          ],
+        ),
+        Row(
+          children: [
+            const Expanded(
+              child: Text('UV checker', style: TextStyle(fontSize: 13)),
+            ),
+            Switch(
+              value: studio.uvChecker,
+              onChanged: (_) => studio.toggleUvChecker(),
+            ),
+          ],
         ),
       ],
     );

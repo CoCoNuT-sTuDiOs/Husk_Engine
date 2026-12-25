@@ -18,6 +18,8 @@ class ModeMenu extends StatelessWidget {
         return 'Edit Mode';
       case 'weight_paint':
         return 'Weight Paint';
+      case 'texture_paint':
+        return 'Texture Paint';
       default:
         return 'Object Mode';
     }

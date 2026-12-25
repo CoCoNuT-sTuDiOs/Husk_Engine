@@ -226,6 +226,10 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  (List<String>, List<bool>, BigInt)
+  dco_decode_record_list_string_list_bool_usize(dynamic raw);
+
+  @protected
   (List<String>, BigInt) dco_decode_record_list_string_usize(dynamic raw);
 
   @protected
@@ -530,6 +534,10 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   (double, double, double, double) sse_decode_record_f_32_f_32_f_32_f_32(
     SseDeserializer deserializer,
   );
+
+  @protected
+  (List<String>, List<bool>, BigInt)
+  sse_decode_record_list_string_list_bool_usize(SseDeserializer deserializer);
 
   @protected
   (List<String>, BigInt) sse_decode_record_list_string_usize(
@@ -905,6 +913,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   void sse_encode_record_f_32_f_32_f_32_f_32(
     (double, double, double, double) self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_record_list_string_list_bool_usize(
+    (List<String>, List<bool>, BigInt) self,
     SseSerializer serializer,
   );
 

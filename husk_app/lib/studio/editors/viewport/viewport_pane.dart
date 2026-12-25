@@ -66,7 +66,12 @@ class _ViewportPaneState extends State<ViewportPane> {
 
   // Whether a weight paint stroke is in progress, and where the brush circle
   // is drawn (null until the cursor has been over the viewport).
-  bool _painting = false;
+    bool _painting = false;
+      bool _textureStroke = false;
+  // Where the paint brush should go next, at most once a frame.
+    (Offset, double)? _pendingPaint;
+  // The painting that is under way, if any.
+  Future<void>? _paintWork;
   final ValueNotifier<Offset?> _brushCursor = ValueNotifier<Offset?>(null);
 
 
@@ -205,16 +210,23 @@ int? _gizmoAxis;
 /// Whether the left button paints weights here: Weight Paint mode, and the
   /// pointer is not on a joint dot (a click on a dot picks that bone).
   bool _paintsAt(Offset pointer, double scale) =>
-      _studio.mode == 'weight_paint' &&
-      _viewport.jointAt(pointer, scale) == null;
-
+      _studio.mode == 'texture_paint' ||
+      (_studio.mode == 'weight_paint' &&
+          _viewport.jointAt(pointer, scale) == null);
   void _paintDown(PointerDownEvent event, double scale) {
-    if (event.buttons != kPrimaryMouseButton) return;
+        if (event.buttons != kPrimaryMouseButton) return;
     if (!_paintsAt(event.localPosition, scale)) return;
-    final message = _studio.beginPaintStroke(
-      erase: HardwareKeyboard.instance.isControlPressed,
-      smooth: HardwareKeyboard.instance.isShiftPressed,
-    );
+    // The last stroke is still finishing.
+    if (_paintWork != null) return;
+    _textureStroke = _studio.mode == 'texture_paint';
+    final message = _textureStroke
+            ? _studio.beginTextureStroke(
+            erase: HardwareKeyboard.instance.isControlPressed,
+          )
+        : _studio.beginPaintStroke(
+            erase: HardwareKeyboard.instance.isControlPressed,
+            smooth: HardwareKeyboard.instance.isShiftPressed,
+          );
     if (message != null) {
       showMessage(context, message);
       return;
@@ -233,6 +245,10 @@ int? _gizmoAxis;
   /// One touch of the brush. The radius is in panel pixels; the engine
   /// measures in render pixels.
   void _paintAt(Offset pointer, double scale) {
+        if (_textureStroke) {
+      _queueTexturePaint(pointer, scale);
+      return;
+    }
     _studio.paintStep(
       pointer.dx / scale,
       pointer.dy / scale,
@@ -240,10 +256,35 @@ int? _gizmoAxis;
     );
   }
 
-  void _paintUp() {
+    /// Mouse moves arrive faster than paint can be drawn, so only the newest
+  /// one is painted each frame. The engine fills in the line between.
+  void _queueTexturePaint(Offset pointer, double scale) {
+    _pendingPaint = (pointer, scale);
+    _paintWork ??= _paintPending();
+  }
+
+  Future<void> _paintPending() async {
+    while (_pendingPaint != null && mounted) {
+      final (pointer, scale) = _pendingPaint!;
+      _pendingPaint = null;
+      await _studio.textureStep(
+        pointer.dx / scale,
+        pointer.dy / scale,
+        _studio.brushRadius / scale,
+      );
+    }
+    _paintWork = null;
+  }
+
+  Future<void> _paintUp() async {
     if (!_painting) return;
     _painting = false;
-    _studio.endPaintStroke();
+    if (_textureStroke) {
+      await _paintWork;
+      _studio.endTextureStroke();
+    } else {
+      _studio.endPaintStroke();
+    }
   }
 
   /// Dragging with the middle mouse button turns the view; with Shift held
@@ -299,6 +340,8 @@ void _handleTap(TapUpDetails details, double scale) {
       return;
     }
 
+
+    if (_studio.mode == 'texture_paint') return;
     if (_studio.mode == 'weight_paint') {
       // The brush owns the left button here: a click that is not on a joint
       // dot was a brush touch.

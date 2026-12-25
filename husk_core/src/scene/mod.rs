@@ -11,6 +11,9 @@ pub mod texture;
 pub mod guides;
 pub mod pattern;
 pub mod pattern_extra;
+pub mod texture_paint;
+pub mod paint_session;
+pub mod layers;
 use crate::animation::channels::{Channels, Interpolation, Property, Value};
 use crate::rig::Skeleton;
 use crate::rig::skinning::VertexWeights;
@@ -82,6 +85,8 @@ pub struct Object {
     /// renderer lets go of it, which is what undoing a delete needs. None for
     /// an object with no geometry, and until a mesh is shared.
     pub mesh: Option<std::sync::Arc<crate::geometry::mesh::MeshData>>,
+    /// The paint layers of this object's picture, if it has any.
+    pub layers: Option<layers::Layers>,
 }
 
 impl Object {
@@ -540,6 +545,49 @@ impl Scene {
             }
             None => false,
         }
+    }
+
+        /// Gives the mesh at `index` new texture coordinates as one undo step.
+    /// Vertices split where the unwrap needs it, and their skin weights go with
+    /// them. Returns the new number of vertices. Refused, changing nothing, for
+    /// an unknown or locked object, or one that is not a mesh with a shape.
+    pub fn unwrap_object(
+        &mut self,
+        index: usize,
+        method: crate::geometry::unwrap::Unwrap,
+    ) -> Result<usize, String> {
+        let Some(object) = self.objects.get(index) else {
+            return Err(String::from("There is no such object"));
+        };
+        if object.locked {
+            return Err(String::from("The object is locked"));
+        }
+        if object.kind != ObjectKind::Mesh {
+            return Err(String::from("Only a mesh can be unwrapped"));
+        }
+        let Some(mesh) = object.mesh.as_ref() else {
+            return Err(String::from("The object has no shape to unwrap"));
+        };
+        let (unwrapped, origin) = crate::geometry::unwrap::unwrap(mesh, method);
+        if unwrapped.positions.is_empty() {
+            return Err(String::from("The object has no surface to unwrap"));
+        }
+        let weights = match object.weights.as_ref() {
+            Some(old) => Some(
+                origin
+                    .iter()
+                    .map(|&from| old.get(from as usize).cloned())
+                    .collect::<Option<Vec<_>>>()
+                    .ok_or_else(|| String::from("The skin weights do not fit the shape"))?,
+            ),
+            None => None,
+        };
+        let count = unwrapped.positions.len();
+        self.push_undo(None);
+        let object = &mut self.objects[index];
+        object.mesh = Some(std::sync::Arc::new(unwrapped));
+        object.weights = weights;
+        Ok(count)
     }
 
     /// Removes the object at `index`. Object 0, the loaded model, cannot
@@ -2574,6 +2622,18 @@ pub fn set_active_transform(transform: transform::Transform) -> Option<usize> {
     }
 }
 
+/// Unwraps the active object (see `Scene::unwrap_object`).
+pub fn unwrap_active_object(method: crate::geometry::unwrap::Unwrap) -> Result<usize, String> {
+    let mut guard = PROJECT.lock().unwrap();
+    let scene_index = guard.active_scene;
+    let scene = guard
+        .scenes
+        .get_mut(scene_index)
+        .ok_or_else(|| String::from("There is no scene"))?;
+    let index = scene.active_object;
+    scene.unwrap_object(index, method)
+}
+
 /// The active object's index and material.
 pub fn active_material() -> (usize, material::Material) {
     let guard = PROJECT.lock().unwrap();
@@ -4247,6 +4307,34 @@ fn a_duplicate_is_a_new_object_beside_the_original_and_keeps_its_parent() {
         assert_eq!(scene.objects[0].skeleton.bones[1].limit, Some(limit));
     }
 
+    #[test]
+    fn unwrapping_carries_the_weights_along_and_undo_brings_the_old_mesh_back() {
+        use crate::geometry::unwrap::Unwrap;
+        let mut scene = scene_with(2, 1);
+        let before = box_mesh(glam::Vec3::ZERO, glam::Vec3::ONE);
+        scene.objects[1].mesh = Some(before.clone());
+        scene.objects[1].weights = Some(
+            (0..8)
+                .map(|joint| VertexWeights {
+                    joint_indices: [joint, 0, 0, 0],
+                    weights: [1.0, 0.0, 0.0, 0.0],
+                })
+                .collect(),
+        );
+        let count = scene.unwrap_object(1, Unwrap::Smart).unwrap();
+        assert!(count > 8);
+        let mesh = scene.objects[1].mesh.as_ref().unwrap();
+        let weights = scene.objects[1].weights.as_ref().unwrap();
+        assert_eq!(mesh.positions.len(), count);
+        assert_eq!(weights.len(), count);
+        for (point, weight) in mesh.positions.iter().zip(weights) {
+            assert_eq!(*point, before.positions[weight.joint_indices[0] as usize]);
+        }
+        assert!(scene.undo());
+        assert!(std::sync::Arc::ptr_eq(scene.objects[1].mesh.as_ref().unwrap(), &before));
+        scene.objects[1].locked = true;
+        assert!(scene.unwrap_object(1, Unwrap::Box).is_err());
+    }
 
 fn box_mesh(
         low: glam::Vec3,
@@ -4809,7 +4897,7 @@ mod smooth_key_tests {
         assert!(object.apply_channels(0.5));
         assert!(object.transform.translation.x > 0.0);
         assert!(object.transform.translation.x < 1.0);
-        // The middle is still the middle.
+        // The middle is still the middle (Leeme o na only me understand wetin i mean by that o).
         assert!(object.apply_channels(1.0));
         assert!((object.transform.translation.x - 2.0).abs() < 1e-4);
     }

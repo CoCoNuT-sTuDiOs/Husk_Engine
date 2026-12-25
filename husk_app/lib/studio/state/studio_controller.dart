@@ -59,7 +59,8 @@ final Set<String> _seenHints = <String>{};
   double _brushStrength = 1.0;
   double _brushRadius = 50;
   String _brushBlend = 'mix';
-  bool _brushAccumulate = false;
+    bool _brushAccumulate = false;
+  (int, int, int) _paintColour = (30, 30, 30);
  String? _projectPath;
   ViewportQuality _quality = ViewportQuality.normal;
  BigInt? get selectedBone => _selectedBone;
@@ -158,8 +159,9 @@ final Set<String> _seenHints = <String>{};
     switch (mode) {
       case 'pose':
         return const [StudioTool.select, StudioTool.move];
-      case 'weight_paint':
-                return const [StudioTool.select];
+       case 'weight_paint':
+      case 'texture_paint':
+        return const [StudioTool.select];
       case 'edit':
         return const [StudioTool.select, StudioTool.placeBones];
       default:
@@ -306,7 +308,7 @@ if (!_seenHints.add(id)) return;
 /// Makes the brush bigger (a factor above 1) or smaller (below 1), the way
   /// the [ and ] keys do. Only in Weight Paint mode.
   void nudgeBrushRadius(double factor) {
-    if (mode != 'weight_paint') return;
+    if (mode != 'weight_paint' && mode != 'texture_paint') return;
     setBrushRadius((_brushRadius * factor).clamp(5.0, 200.0).toDouble());
   }
 
@@ -350,6 +352,61 @@ if (!_seenHints.add(id)) return;
   /// Ends the stroke (mouse up).
   void endPaintStroke() {
     rust.weightPaintEnd();
+    notifyListeners();
+  }
+
+  (int, int, int) get paintColour => _paintColour;
+
+  void setPaintColour((int, int, int) colour) {
+    _paintColour = colour;
+    notifyListeners();
+  }
+
+  /// Starts a texture paint stroke. Returns why not when it cannot.
+  String? beginTextureStroke({required bool erase}) {
+    final (r, g, b) = _paintColour;
+    final (started, reason) = rust.texturePaintBegin(
+      red: r,
+      green: g,
+      blue: b,
+            strength: _brushStrength,
+      erase: erase,
+    );
+    return started ? null : reason;
+  }
+
+  (List<String>, List<bool>, int) get layers {
+    final (names, visible, active) = rust.layerList();
+    return (names, visible, active.toInt());
+  }
+
+  /// Returns why not, or null when it worked.
+  String? addLayer() {
+    final (done, reason) = rust.layerAdd();
+    notifyListeners();
+    return done ? null : reason;
+  }
+
+  void selectLayer(int index) {
+    rust.layerSelect(index: BigInt.from(index));
+    notifyListeners();
+  }
+
+  void toggleLayer(int index) {
+    rust.layerToggle(index: BigInt.from(index));
+    notifyListeners();
+  }
+
+  void deleteLayer(int index) {
+    rust.layerDelete(index: BigInt.from(index));
+    notifyListeners();
+  }
+
+  Future<bool> textureStep(double x, double y, double renderRadius) =>
+      rust.texturePaintStep(x: x, y: y, radiusPixels: renderRadius);
+
+  void endTextureStroke() {
+    rust.texturePaintEnd();
     notifyListeners();
   }
 
@@ -825,6 +882,14 @@ String? placeBoneAt(double x, double y) {
     final (applied, message) = rust.generateTextureOnActiveObject(recipe: recipe);
     if (applied) notifyListeners();
     return (applied, message);
+  }
+
+  /// Gives the active object new texture coordinates. [method] is 'smart',
+  /// 'box', 'cylinder', 'sphere' or 'planar'. Returns a message.
+  String unwrapActive(String method) {
+    final (done, message) = rust.unwrapActiveObject(method: method);
+    if (done) notifyListeners();
+    return message;
   }
 
   /// The active object's own X, Y and Z axes as directions in the scene.

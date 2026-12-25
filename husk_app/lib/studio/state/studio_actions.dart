@@ -237,6 +237,10 @@ Future<void> load(BuildContext context) async {
     showMessage(context, studio.setActiveMap(kind, file.path));
   }
 
+  /// Properties > Material > UV unwrap.
+  void unwrap(BuildContext context, String method) =>
+      showMessage(context, studio.unwrapActive(method));
+
   /// Properties > Material > a map's Remove button.
   void removeMap(BuildContext context, String kind) =>
       showMessage(context, studio.clearActiveMap(kind));

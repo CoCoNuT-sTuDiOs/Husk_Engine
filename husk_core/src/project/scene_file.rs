@@ -172,6 +172,28 @@ struct ObjectData {
     mesh: Option<MeshRef>,
     #[serde(default)]
     weights: Option<WeightsRef>,
+    #[serde(default)]
+    layers: Option<LayersData>,
+}
+/// A PNG in the heavy data.
+#[derive(Serialize, Deserialize, Clone, Copy)]
+struct PngRef {
+    offset: u64,
+    length: u64,
+}
+
+#[derive(Serialize, Deserialize)]
+struct SheetData {
+    name: String,
+    visible: bool,
+    png: PngRef,
+}
+
+#[derive(Serialize, Deserialize)]
+struct LayersData {
+    base: PngRef,
+    sheets: Vec<SheetData>,
+    shown: u64,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -445,7 +467,37 @@ fn object_data(
         _ => None,
     };
 
+        let layers = match &object.layers {
+        Some(stack) if object.material.image == Some(stack.shown) => {
+            let mut store = |image: &Arc<texture::ImageData>| -> Result<PngRef, String> {
+                let png = image.png_bytes()?;
+                let offset = blob.len() as u64;
+                blob.extend_from_slice(&png);
+                Ok(PngRef {
+                    offset,
+                    length: png.len() as u64,
+                })
+            };
+            let base = store(&stack.base)?;
+            let mut sheets = Vec::new();
+            for sheet in &stack.sheets {
+                sheets.push(SheetData {
+                    name: sheet.name.clone(),
+                    visible: sheet.visible,
+                    png: store(&sheet.image)?,
+                });
+            }
+            Some(LayersData {
+                base,
+                sheets,
+                shown: stack.shown,
+            })
+        }
+        _ => None,
+    };
+
     Ok(ObjectData {
+        layers,
         id: object.id,
         name: object.name.clone(),
         kind,
@@ -974,7 +1026,38 @@ fn object_from_data(
         None => None,
     };
 
+        let layers = match &entry.layers {
+        Some(saved) => {
+            let read = |at: PngRef| -> Result<Arc<texture::ImageData>, String> {
+                let bytes = blob_range(blob, at.offset, at.length)?;
+                let (image, _) = texture::decode_image(bytes, "Layer")?;
+                Ok(Arc::new(image))
+            };
+            let base = read(saved.base)?;
+            let mut sheets = Vec::new();
+            for sheet in saved.sheets.iter().take(crate::scene::layers::MAX_SHEETS) {
+                let image = read(sheet.png)?;
+                if (image.width, image.height) != (base.width, base.height) {
+                    return Err(format!("{label} has a layer of the wrong size"));
+                }
+                sheets.push(crate::scene::layers::Layer {
+                    name: sheet.name.clone(),
+                    visible: sheet.visible,
+                    image,
+                });
+            }
+            Some(crate::scene::layers::Layers {
+                base,
+                sheets,
+                active: 0,
+                shown: saved.shown,
+            })
+        }
+        None => None,
+    };
+
     Ok(Object {
+        layers,
         name: entry.name.clone(),
         transform: placed,
         material: surface,

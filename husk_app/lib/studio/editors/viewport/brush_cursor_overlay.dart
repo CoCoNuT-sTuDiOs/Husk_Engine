@@ -14,7 +14,10 @@ class BrushCursorPainter extends CustomPainter {
   @override
   void paint(Canvas canvas, Size size) {
     final centre = cursor.value;
-    if (centre == null || studio.mode != 'weight_paint') return;
+        if (centre == null ||
+        (studio.mode != 'weight_paint' && studio.mode != 'texture_paint')) {
+      return;
+    }
     final radius = studio.brushRadius;
     canvas.drawCircle(
       centre,

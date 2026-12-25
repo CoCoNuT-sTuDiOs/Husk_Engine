@@ -963,7 +963,9 @@ pub fn reset_skeleton() {
         let parent = active.parent;
         let locked = active.locked;
         let mesh = active.mesh.clone();
+        let layers = active.layers.take();
         *active = crate::scene::Object {
+            layers,
             name,
             transform,
             material,
@@ -1252,6 +1254,119 @@ pub fn weight_paint_end() {
     crate::scene::weight_stroke::end();
 }
 
+fn layer_result(result: Result<(), String>) -> (bool, String) {
+    match result {
+        Ok(()) => {
+            rebuild_renderer_from_scene();
+            (true, String::new())
+        }
+        Err(reason) => (false, reason),
+    }
+}
+
+#[flutter_rust_bridge::frb(sync)]
+pub fn layer_add() -> (bool, String) {
+    layer_result(crate::scene::layers::add())
+}
+
+#[flutter_rust_bridge::frb(sync)]
+pub fn layer_toggle(index: usize) -> (bool, String) {
+    layer_result(crate::scene::layers::toggle(index))
+}
+
+#[flutter_rust_bridge::frb(sync)]
+pub fn layer_delete(index: usize) -> (bool, String) {
+    layer_result(crate::scene::layers::delete(index))
+}
+
+#[flutter_rust_bridge::frb(sync)]
+pub fn layer_select(index: usize) {
+    crate::scene::layers::select(index);
+}
+
+/// Names, which are visible, and which one is painted.
+#[flutter_rust_bridge::frb(sync)]
+pub fn layer_list() -> (Vec<String>, Vec<bool>, usize) {
+    crate::scene::layers::list()
+}
+
+/// Starts a texture paint stroke in this colour. Returns (true, "") or
+/// (false, why not).
+#[flutter_rust_bridge::frb(sync)]
+pub fn texture_paint_begin(
+    red: u8,
+    green: u8,
+    blue: u8,
+    strength: f32,
+    erase: bool,
+) -> (bool, String) {
+    let start = match crate::scene::paint_session::begin([red, green, blue], strength, erase) {
+    Ok(start) => start,
+        Err(reason) => return (false, reason),
+    };
+    let shown = crate::platform::ffi::with_active_renderer_mut(|renderer| {
+        let shown = renderer.set_object_image(start.index, Some((start.image_id, start.image.clone())));
+        renderer.set_object_material(start.index, &start.material);
+        shown
+    });
+    match shown {
+        Some(Ok(())) => (true, String::new()),
+        Some(Err(reason)) => (false, reason),
+        None => (false, String::from("There is no viewport to paint in")),
+    }
+}
+
+/// The brush is at screen pixel (x, y) with this radius on screen.
+pub fn texture_paint_step(x: f64, y: f64, radius_pixels: f32) -> bool {
+    if !(radius_pixels > 0.0) || !radius_pixels.is_finite() {
+        return false;
+    }
+    let points = crate::scene::paint_session::points([x as f32, y as f32], radius_pixels);
+    let touches: Vec<([f32; 3], f32, [f32; 3])> =
+        crate::platform::ffi::with_active_renderer(|renderer| {
+            let space = crate::scene::active_transform().1;
+            let scale = (space.scale.x.abs() + space.scale.y.abs() + space.scale.z.abs()) / 3.0;
+            let toward = space.direction_to_local(-renderer.view_forward());
+            points
+                .iter()
+                .filter_map(|point| {
+                    let world = renderer.pick(point[0], point[1])?;
+                    let pixels_per_unit = renderer.pixels_per_unit_at(world)?;
+                    let local = space.point_to_local(world);
+                    let radius = radius_pixels / pixels_per_unit / scale.max(1e-6);
+                    Some((
+                        [local.x, local.y, local.z],
+                        radius,
+                        [toward.x, toward.y, toward.z],
+                    ))
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    let regions = crate::scene::paint_session::paint(&touches);
+    crate::platform::ffi::with_active_renderer(|renderer| {
+        crate::scene::paint_session::upload(&regions, |index, pixels, region| {
+            renderer.paint_image(index, pixels, region)
+        });
+    });
+    !regions.is_empty()
+}
+/// Ends the texture paint stroke.
+#[flutter_rust_bridge::frb(sync)]
+pub fn texture_paint_end() {
+    use crate::scene::paint_session::End;
+    match crate::scene::paint_session::end() {
+        End::Painted(index, id, image) => {
+            // Sends the finished picture again, with exact smaller copies.
+            crate::platform::ffi::with_active_renderer_mut(|renderer| {
+                let _ = renderer.set_object_image(index, Some((id, image)));
+            });
+        }
+        End::Undone => rebuild_renderer_from_scene(),
+        End::Nothing => {}
+    }
+}
+
 /// Shows the weights of `bone` on the active object as colours (blue 0, up to red
 /// 1), or the normal look with None.
 #[flutter_rust_bridge::frb(sync)]
@@ -1277,6 +1392,29 @@ pub fn set_preserve_volume(enabled: bool) -> bool {
         renderer.set_object_preserve_volume(index, enabled)
     });
     true
+}
+
+/// Gives the active mesh new texture coordinates, as one undo step. `method` is
+/// "smart", "box", "cylinder", "sphere" or "planar". Returns (true, summary) or
+/// (false, reason).
+#[flutter_rust_bridge::frb(sync)]
+pub fn unwrap_active_object(method: String) -> (bool, String) {
+    use crate::geometry::unwrap::Unwrap;
+    let method = match method.as_str() {
+        "smart" => Unwrap::Smart,
+        "box" => Unwrap::Box,
+        "cylinder" => Unwrap::Cylinder,
+        "sphere" => Unwrap::Sphere,
+        "planar" => Unwrap::Planar,
+        _ => return (false, String::from("That is not a kind of unwrap")),
+    };
+    match crate::scene::unwrap_active_object(method) {
+        Ok(count) => {
+            rebuild_renderer_from_scene();
+            (true, format!("Unwrapped: {count} vertices"))
+        }
+        Err(reason) => (false, reason),
+    }
 }
 
 /// The names of the built-in shapes, in the order the tray shows them.

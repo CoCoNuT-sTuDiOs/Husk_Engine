@@ -35,24 +35,27 @@ pub enum ObjectMode {
     Pose,
     /// Painting which bone moves which part of a mesh.
     WeightPaint,
+    /// Painting colour on a mesh's picture.
+    TexturePaint,
 }
 
 impl ObjectMode {
     /// Every mode, in the order the mode menu lists them.
-    pub const ALL: [ObjectMode; 4] = [
+    pub const ALL: [ObjectMode; 5] = [
         ObjectMode::Object,
         ObjectMode::Edit,
         ObjectMode::Pose,
         ObjectMode::WeightPaint,
+        ObjectMode::TexturePaint,
     ];
-
     /// The name the bridge and the mode menu use.
     pub fn name(self) -> &'static str {
         match self {
             ObjectMode::Object => "object",
             ObjectMode::Pose => "pose",
             ObjectMode::WeightPaint => "weight_paint",
-            ObjectMode::Edit => "edit",
+             ObjectMode::Edit => "edit",
+            ObjectMode::TexturePaint => "texture_paint",
         }
     }
 
@@ -73,6 +76,7 @@ pub fn mode_compat_test(object: &Object, mode: ObjectMode) -> bool {
             ObjectMode::Edit => object.mesh.is_some() && object.skin.is_none(),
             ObjectMode::Pose => has_bones,
             ObjectMode::WeightPaint => has_bones && object.mesh.is_some(),
+            ObjectMode::TexturePaint => object.mesh.is_some(),
             ObjectMode::Object => true,
         },
         ObjectKind::Rig => matches!(mode, ObjectMode::Edit | ObjectMode::Pose),
@@ -273,8 +277,9 @@ mod tests {
             ObjectMode::Object,
             ObjectMode::Edit,
             ObjectMode::Pose,
-            ObjectMode::WeightPaint
-            ]   
+            ObjectMode::WeightPaint,
+            ObjectMode::TexturePaint
+            ]
         );
     }
 

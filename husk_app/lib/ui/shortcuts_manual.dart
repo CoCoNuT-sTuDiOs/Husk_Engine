@@ -99,7 +99,7 @@ const List<ShortcutSection> shortcutSections = [
     ),
     ShortcutEntry(
       'Mode menu (viewport header)',
-      'Pick Object Mode, Edit Mode, Pose Mode or Weight Paint, whichever the active object allows',
+            'Pick Object Mode, Edit Mode, Pose Mode, Weight Paint or Texture Paint, whichever the active object allows',
     ),
   ]),
   ShortcutSection('Edit Mode', [
@@ -158,6 +158,13 @@ const List<ShortcutSection> shortcutSections = [
       'Middle drag',
       'Orbit the view (Shift + middle drag pans)',
     ),
+  ]),
+    ShortcutSection('Texture Paint', [
+    ShortcutEntry('Drag', 'Paint colour on the active object under the brush circle'),
+    ShortcutEntry('Ctrl + drag', 'Erase on the chosen layer'),
+    ShortcutEntry('[ and ]', 'Make the brush smaller or bigger'),
+    ShortcutEntry('Ctrl+Z', 'Take back the last whole stroke'),
+    ShortcutEntry('Middle drag', 'Orbit the view (Shift + middle drag pans)'),
   ]),
   ShortcutSection('Animation', [
     ShortcutEntry('Space', 'Play or pause the animation'),

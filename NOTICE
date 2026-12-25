@@ -126,6 +126,12 @@ husk_core/src/scene/pattern_extra.rs
     Copyright 2011 Blender Authors, GPL-2.0-or-later.
     Copyright 2019-2023 Blender Authors, GPL-2.0-or-later.
 
+husk_core/src/geometry/unwrap.rs and editmesh.rs
+  smart_directions: from smart_uv_project_calculate_project_normals
+    (uvedit_unwrap_ops.cc), where the projections are also from. pack: from
+    pack_islands_alpaca_turbo (uv_pack.cc). EditMesh::uv_islands: the rule of
+    bm_mesh_calc_uv_islands (uvedit_islands.cc).
+
 THIRD-PARTY LIBRARIES
 
 Husk is built with these libraries, each under its own licence (see each

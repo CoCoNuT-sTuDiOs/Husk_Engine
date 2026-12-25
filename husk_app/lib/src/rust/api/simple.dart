@@ -6,7 +6,7 @@
 import '../frb_generated.dart';
 import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 
-// These functions are ignored because they are not marked as `pub`: `import_rigged_character`, `import_static_model`, `push_scene_camera`, `push_scene_lights`, `push_scene_models`, `rebuild_renderer_from_scene`, `recipe_from_api`, `recipe_to_api`, `save_thumbnail_if_managed`, `share_mesh_with_scene`
+// These functions are ignored because they are not marked as `pub`: `import_rigged_character`, `import_static_model`, `layer_result`, `push_scene_camera`, `push_scene_lights`, `push_scene_models`, `rebuild_renderer_from_scene`, `recipe_from_api`, `recipe_to_api`, `save_thumbnail_if_managed`, `share_mesh_with_scene`
 
 String greet({required String name}) =>
     RustLib.instance.api.crateApiSimpleGreet(name: name);
@@ -517,6 +517,51 @@ bool weightPaintStep({
 /// Ends the weight paint stroke.
 void weightPaintEnd() => RustLib.instance.api.crateApiSimpleWeightPaintEnd();
 
+(bool, String) layerAdd() => RustLib.instance.api.crateApiSimpleLayerAdd();
+
+(bool, String) layerToggle({required BigInt index}) =>
+    RustLib.instance.api.crateApiSimpleLayerToggle(index: index);
+
+(bool, String) layerDelete({required BigInt index}) =>
+    RustLib.instance.api.crateApiSimpleLayerDelete(index: index);
+
+void layerSelect({required BigInt index}) =>
+    RustLib.instance.api.crateApiSimpleLayerSelect(index: index);
+
+/// Names, which are visible, and which one is painted.
+(List<String>, List<bool>, BigInt) layerList() =>
+    RustLib.instance.api.crateApiSimpleLayerList();
+
+/// Starts a texture paint stroke in this colour. Returns (true, "") or
+/// (false, why not).
+(bool, String) texturePaintBegin({
+  required int red,
+  required int green,
+  required int blue,
+  required double strength,
+  required bool erase,
+}) => RustLib.instance.api.crateApiSimpleTexturePaintBegin(
+  red: red,
+  green: green,
+  blue: blue,
+  strength: strength,
+  erase: erase,
+);
+
+/// The brush is at screen pixel (x, y) with this radius on screen.
+Future<bool> texturePaintStep({
+  required double x,
+  required double y,
+  required double radiusPixels,
+}) => RustLib.instance.api.crateApiSimpleTexturePaintStep(
+  x: x,
+  y: y,
+  radiusPixels: radiusPixels,
+);
+
+/// Ends the texture paint stroke.
+void texturePaintEnd() => RustLib.instance.api.crateApiSimpleTexturePaintEnd();
+
 /// Shows the weights of `bone` on the active object as colours (blue 0, up to red
 /// 1), or the normal look with None.
 void setWeightView({BigInt? bone}) =>
@@ -530,6 +575,12 @@ bool preserveVolume() => RustLib.instance.api.crateApiSimplePreserveVolume();
 /// Returns whether anything changed.
 bool setPreserveVolume({required bool enabled}) =>
     RustLib.instance.api.crateApiSimpleSetPreserveVolume(enabled: enabled);
+
+/// Gives the active mesh new texture coordinates, as one undo step. `method` is
+/// "smart", "box", "cylinder", "sphere" or "planar". Returns (true, summary) or
+/// (false, reason).
+(bool, String) unwrapActiveObject({required String method}) =>
+    RustLib.instance.api.crateApiSimpleUnwrapActiveObject(method: method);
 
 /// The names of the built-in shapes, in the order the tray shows them.
 List<String> shapeNames() => RustLib.instance.api.crateApiSimpleShapeNames();
